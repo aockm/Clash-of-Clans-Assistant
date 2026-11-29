@@ -424,7 +424,7 @@ class Upgrader(Feature):
         return True
 
     def _zoom_village(self) -> bool:
-        """进主村庄先把地图放到最大，新建建筑放置时有更大的可用区域。"""
+        """进主村庄先把地图缩到最小（视野最大），新建建筑放置时有更大的空地可用。"""
         flags = self.ctx.flags
         flags["upgrade_zoom_done"] = True
         touch = self.ctx.touch
@@ -432,8 +432,8 @@ class Upgrader(Feature):
         if touch is None or frame is None:
             return False
         h, w = frame.shape[:2]
-        logger.info("主村庄：双指放大地图，方便新建筑放置")
-        touch.pinch_out(w // 2, int(h * 0.5))
+        logger.info("主村庄：双指缩小地图（视野放到最大），方便新建筑放置")
+        touch.pinch_in(w // 2, int(h * 0.5))
         time.sleep(0.6)
         return True
 
