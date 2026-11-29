@@ -54,7 +54,9 @@ class Finisher(Feature):
         if not reason:
             return False
 
-        m = self.ctx.matcher.match(frame, "battle_end_battle_btn")
+        # 战斗中左下角是“结束战斗”，兵力打光后会变成“放弃”按钮，两种都要认
+        m = (self.ctx.matcher.match(frame, "battle_end_battle_btn")
+             or self.ctx.matcher.match(frame, "battle_giveup_btn", threshold=0.85))
         if not m:
             return False
         logger.info("结束战斗：%s", reason)
