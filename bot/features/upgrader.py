@@ -64,6 +64,8 @@ class Upgrader(Feature):
         state = self.ctx.classifier.classify(frame).state
         disabled = (self.ctx.flags.get("upgrade_failures", 0)
                     >= cfg.max_failures)
+        if state != GameState.BUILDING_PANEL:
+            self.ctx.flags.pop("upgrade_panel_giveup", None)
         if state == GameState.MAIN_VILLAGE:
             # 放置模式下状态同样被判成主村庄，必须先识别出来，否则会误点“建造”
             flags = self.ctx.flags
@@ -75,11 +77,13 @@ class Upgrader(Feature):
             place = self._placement_confirm_ok(frame) if await_at else None
             if place:
                 if not flags.get("upgrade_place_zoomed"):
-                    # 先把地图缩到最小，村庄外围的空地才露出来，再重新进列表放置
-                    return self._zoom_and_reenter(frame, place)
+                    return self._cancel_and_reenter(frame, place)
                 return self._handle_placement(frame, place)
             if self._skip_placement(frame):
                 return True
+            if not flags.get("upgrade_zoom_done"):
+                # 进村先把地图放到最大，新建筑放置时可用区域更大
+                return self._zoom_village()
             return False if disabled else self._open_menu(frame)
         if state == GameState.BUILDER_MENU:
             return self._handle_menu(frame, disabled)
@@ -181,7 +185,12 @@ class Upgrader(Feature):
         if menu_at and now - menu_at <= cfg.panel_timeout:
             return True
         if menu_at:
-            self._fail("点击建造后未出现建筑升级列表")
+            # 点了“建造”列表没出来：多半是那一下没点到（还在动画里），再点一次
+            if flags.get("upgrade_menu_retry", 0) < 1:
+                flags["upgrade_menu_retry"] = flags.get("upgrade_menu_retry", 0) + 1
+            else:
+                flags["upgrade_menu_retry"] = 0
+                self._fail("点击建造后未出现建筑升级列表")
 
         # 已回到主村庄：清理上一轮列表状态，恢复其它功能。
         # upgrade_tried 故意保留：新建建筑行点了不会弹确认框，
@@ -212,6 +221,7 @@ class Upgrader(Feature):
         flags = self.ctx.flags
         cfg = self.ctx.config.upgrade
         flags["upgrade_menu_at"] = 0.0
+        flags.pop("upgrade_menu_retry", None)
 
         if not flags.get("upgrade_buildings_read"):
             seen = flags.get("upgrade_menu_seen_at")
@@ -222,6 +232,8 @@ class Upgrader(Feature):
                 self._read_buildings(frame, getattr(self.ctx, "account_name", None))
 
         if disabled or flags.get("upgrade_done"):
+            # 升级真的开始了，列表会重排，之前记的行号作废
+            flags.pop("upgrade_tried", None)
             return self._close_menu(frame, now)
 
         # 底部工人胶囊：剩余 0 就没有空闲工人，不必再逐行试点
@@ -284,16 +296,22 @@ class Upgrader(Feature):
                     self.ctx.actions.tap(*x.center)
             return True
 
+        if flags.get("upgrade_panel_giveup"):
+            return self._close_panel(frame, now, "该行升不了")
+
         if flags.get("upgrade_done"):
+            # 刚点完确认：绿色升级按钮还在 = 这一行其实没升起来（资源不够/条件不满足），
+            # 记下这一行换下一个；按钮消失才是真的开始升级（面板变成“升级中”信息页）
+            if (now - flags["upgrade_done"] > 0.8
+                    and self.ctx.matcher.match(frame, self.CONFIRM_BTN,
+                                               threshold=0.90)):
+                self._give_up_row(flags, "确认后升级没有启动（多半资源不足）")
+                return self._close_panel(frame, now, "放弃这一行")
             # 确认过了面板还挂在屏幕上（例如“需要 N 级实验室”这类升不了的提示），
             # 一直停在这里会把整个升级流程卡死，超时后主动收起来
-            if (now - flags["upgrade_done"] > cfg.confirm_timeout
-                    and now - flags.get("upgrade_close_at", 0.0) >= self.CLOSE_INTERVAL):
-                x = self.ctx.matcher.match(frame, self.DIALOG_CLOSE, threshold=0.90)
-                if x:
-                    flags["upgrade_close_at"] = now
-                    logger.info("确认后面板仍未关闭，主动关闭")
-                    self.ctx.actions.tap(*x.center)
+            if now - flags["upgrade_done"] > cfg.confirm_timeout:
+                logger.info("确认后面板仍未关闭，主动关闭")
+                return self._close_panel(frame, now, "确认面板残留")
             return True
 
         m = self.ctx.matcher.match(frame, self.CONFIRM_BTN, threshold=0.90)
@@ -303,9 +321,6 @@ class Upgrader(Feature):
             flags["upgrade_failures"] = 0
             flags["upgrade_exhausted"] = False
             flags["upgrade_last_try"] = now
-            flags.pop("upgrade_await_at", None)
-            # 列表会因这次升级而重排，之前的行号不能再用
-            flags.pop("upgrade_tried", None)
             logger.info("已点击确认升级")
             return True
 
@@ -313,26 +328,38 @@ class Upgrader(Feature):
         if await_at is None:
             # 不是本轮点出来的面板（比如上个会话遗留的“正在将XX升至N级”信息页），
             # 上面没有升级按钮，直接收起就行，不计入失败次数
-            if now - flags.get("upgrade_close_at", 0.0) >= self.CLOSE_INTERVAL:
-                x = self.ctx.matcher.match(frame, self.DIALOG_CLOSE, threshold=0.90)
-                if x:
-                    flags["upgrade_close_at"] = now
-                    logger.info("面板没有升级按钮（多半是升级中信息页），收起")
-                    self.ctx.actions.tap(*x.center)
-            return True
+            logger.info("面板没有升级按钮（多半是升级中信息页），收起")
+            return self._close_panel(frame, now, "信息页")
 
         if now - await_at > cfg.confirm_timeout:
             # 面板打开了但升级按钮点不了：最常见是资源不够（按钮变灰，绿色模板匹配不上）。
             # 这只是这一行升不了，回列表试下一行就行，不能算失败——
             # 否则三行凑不出资源就把整个升级流程判死，后面能升的也不升了
-            flags.pop("upgrade_await_at", None)
-            x = self.ctx.matcher.match(frame, self.DIALOG_CLOSE, threshold=0.90)
-            if x:
-                flags["upgrade_close_at"] = now
-                logger.info("该建筑升级按钮不可用（多半资源不足），换下一个")
-                self.ctx.actions.tap(*x.center)
-            else:
-                self._fail("确认框既没有升级按钮也没有关闭按钮")
+            self._give_up_row(flags, "该建筑没有可用的升级按钮（多半资源不足）")
+            return self._close_panel(frame, now, "放弃这一行")
+        return True
+
+    def _give_up_row(self, flags: dict, reason: str) -> None:
+        """这一行升不了：记成已试过、锁住面板不再点确认，随后去试下一行。"""
+        row_y = flags.get("upgrade_await_last_y", 0)
+        flags["upgrade_panel_giveup"] = time.time()
+        flags.pop("upgrade_done", None)
+        flags.pop("upgrade_await_at", None)
+        flags["upgrade_tried"] = flags.get("upgrade_tried", []) + [row_y]
+        logger.info("%s，跳过这一行（y=%d）", reason, row_y)
+
+    def _close_panel(self, frame: np.ndarray, now: float, reason: str) -> bool:
+        """收起升级面板：优先点右上角 X，找不到就按返回键（面板状态按返回不会退游戏）。"""
+        flags = self.ctx.flags
+        if now - flags.get("upgrade_close_at", 0.0) < self.CLOSE_INTERVAL:
+            return True
+        flags["upgrade_close_at"] = now
+        x = self.ctx.matcher.match(frame, self.DIALOG_CLOSE, threshold=0.90)
+        if x:
+            self.ctx.actions.tap(*x.center)
+        else:
+            logger.info("%s：没找到关闭按钮，按返回键收起面板", reason)
+            self.ctx.adb.key_back()
         return True
 
     def _placement_confirm_ok(self, frame: np.ndarray) -> tuple[int, int, bool] | None:
@@ -344,8 +371,9 @@ class Upgrader(Feature):
         if not box:
             return None
         x, y, w, h = box
-        # 放置模式的两个按钮固定在 22×22 视频像素左右，大块红色区域一律不算
-        if not (17 <= w <= 30 and 17 <= h <= 30):
+        # 放置模式的两个按钮约 22×22 视频像素；镜头飞过去、或红色幽灵紧挨着按钮时
+        # 红色块会连成一片，所以只做粗筛，真假由下面的颜色判断决定
+        if not (17 <= w <= 60 and 17 <= h <= 60):
             return None
         cx, cy = x + w // 2, y + h // 2
         bx = cx + self.PLACE_CONFIRM_DX
@@ -354,17 +382,21 @@ class Upgrader(Feature):
         if roi.size == 0:
             return None
         blue, green, red = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
-        # 对勾按钮里一定有白色勾形；草地/别的红色元素没有白色，据此排除误判
+        # 能放时按钮是绿底（绿像素过半）；放不下时整块变灰（白勾很明显）；
+        # 既不够绿也不够白说明这块根本不是按钮，是村庄里的红色元素，直接排除
+        if float(((green - red > 25) & (green > 140)).mean()) > 0.35:
+            return cx, cy, True
         white = float(((blue > 200) & (green > 200) & (red > 200)).mean())
-        if white < 0.05:
-            return None
-        # 能放时按钮是绿底（绿像素过半），放不下时整块变灰
-        ratio = float(((green - red > 25) & (green > 140)).mean())
-        return cx, cy, ratio > 0.35
+        if white > 0.20:
+            return cx, cy, False
+        return None
 
-    def _zoom_and_reenter(self, frame: np.ndarray,
-                          place: tuple[int, int, bool]) -> bool:
-        """新建建筑先回村庄主页把地图缩小，再重新打开列表面板继续放置。"""
+    def _cancel_and_reenter(self, frame: np.ndarray,
+                            place: tuple[int, int, bool]) -> bool:
+        """新建建筑第一次点进来：先取消，回村庄，再重新点这一行正式放置。
+
+        地图在进村庄时已经放大过了（`_zoom_village`），这里只负责取消与重进。
+        """
         flags = self.ctx.flags
         cx, cy, _ = place
         row_y = flags.get("upgrade_await_last_y", 0)
@@ -381,23 +413,28 @@ class Upgrader(Feature):
               and self.ctx.classifier.classify(latest).state == GameState.BUILDER_MENU):
             self._close_menu_now()            # 取消后回到列表的话，把列表也关掉
         flags["upgrade_place_zoomed"] = True
+        logger.info("新建建筑：重新打开列表再放一次（y=%d）", row_y)
 
-        touch = self.ctx.touch
-        if touch is None:
-            logger.warning("没有 scrcpy 触控通道，无法缩小地图，放弃新建建筑")
-            flags["upgrade_tried"] = flags.get("upgrade_tried", []) + [row_y]
-            return True
-        h, w = frame.shape[:2]
-        logger.info("新建建筑：先双指缩小地图，再重新进列表放置（y=%d）", row_y)
-        touch.pinch_in(w // 2, int(h * 0.5))
-        time.sleep(0.8)
-
-        # 地图缩小后这一行要能再点一次，否则会被 upgrade_tried 挡掉
+        # 这一行要能再点一次，否则会被 upgrade_tried 挡掉
         tried = flags.get("upgrade_tried", [])
         flags["upgrade_tried"] = [t for t in tried if abs(t - row_y) > 8]
         flags.pop("upgrade_await_at", None)
         flags["upgrade_last_try"] = (time.time()
                                      - self.ctx.config.upgrade.cooldown + 2.0)
+        return True
+
+    def _zoom_village(self) -> bool:
+        """进主村庄先把地图放到最大，新建建筑放置时有更大的可用区域。"""
+        flags = self.ctx.flags
+        flags["upgrade_zoom_done"] = True
+        touch = self.ctx.touch
+        frame = self.ctx.frames.get_latest()
+        if touch is None or frame is None:
+            return False
+        h, w = frame.shape[:2]
+        logger.info("主村庄：双指放大地图，方便新建筑放置")
+        touch.pinch_out(w // 2, int(h * 0.5))
+        time.sleep(0.6)
         return True
 
     def _handle_placement(self, frame: np.ndarray,

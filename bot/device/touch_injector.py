@@ -58,6 +58,14 @@ class ScrcpyTouch:
             self.close()
             return False
 
+    def pinch_out(self, cx: int, cy: int, start_dist: int = 120,
+                  end_dist: int = 900, steps: int = 10,
+                  step_delay: float = 0.03) -> bool:
+        """双指张开（两指从近处推开），游戏内表现为地图放大。"""
+        return self.pinch_in(cx, cy, start_dist=start_dist,
+                             end_dist=end_dist, steps=steps,
+                             step_delay=step_delay)
+
     def close(self) -> None:
         if self._ctrl is not None:
             try:
