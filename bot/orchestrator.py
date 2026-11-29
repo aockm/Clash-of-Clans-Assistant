@@ -75,6 +75,7 @@ class Orchestrator:
     """主调度器：装配各层，驱动 感知→分类→决策→执行 主循环。"""
 
     HOME_BTN = (64, 520)   # 搜索页左下角“回营”按钮（视频坐标）
+    IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
 
     def __init__(self, config: Config) -> None:
         level = logging.DEBUG if config.debug else config.log_level
@@ -173,10 +174,43 @@ class Orchestrator:
             self._release_device()
             if not self.config.schedule.enabled:
                 return
+            self._wait_next_round()
+
+    def _wait_next_round(self) -> None:
+        """等下一个启动点。等待期切成小段，每段结束检查一次 Redis 里的建筑完工。
+
+        一轮间隔动辄一两个小时，建筑早就升级完了，工人却一直空着；
+        所以在等待中插入完工检查，有建筑好了就进游戏把工人用掉。
+        """
+        while True:
             delay = next_slot_delay(self.config.schedule)
+            if delay <= 1.0:
+                return
+            chunk = min(delay, self.IDLE_CHECK_INTERVAL)
             logger.info("本轮结束，等待 %.0f 分钟后启动下一轮（%s）", delay / 60,
                         time.strftime("%H:%M", time.localtime(time.time() + delay)))
-            time.sleep(delay)
+            time.sleep(chunk)
+            if chunk >= delay:
+                return
+            self._upgrade_finished_accounts()
+
+    def _upgrade_finished_accounts(self) -> None:
+        """空闲期检查：Redis 里有建筑完工的账号，进游戏把空出来的工人用掉。"""
+        accounts = self.config.accounts
+        store = self.ctx.store
+        if store is None or not accounts.enabled or not accounts.names:
+            return
+        finished = [n for n in accounts.names if store.finished_buildings(n)]
+        if not finished:
+            logger.debug("空闲检查：暂无建筑完工")
+            return
+        logger.info("空闲检查：%s 有建筑完工，进入游戏升级", "、".join(finished))
+        if not self._ensure_game_running():
+            logger.warning("空闲检查：游戏启动失败，等下一轮再试")
+            return
+        for name in finished:
+            self._process_account(name, (0, 0), upgrade_only=True)
+        self._release_device()
 
     def _release_device(self) -> None:
         """本轮收工：退出游戏并锁屏，等下一个启动点再唤醒重开。"""
@@ -244,9 +278,12 @@ class Orchestrator:
         for name in names:
             self._process_account(name, self._session_attacks())
 
-    def _process_account(self, name: str | None,
-                         attacks: tuple[int, int]) -> None:
-        """切到账号（若指定）、跑指定场次、记录状态。"""
+    def _process_account(self, name: str | None, attacks: tuple[int, int],
+                         upgrade_only: bool = False) -> None:
+        """切到账号（若指定）、跑指定场次、记录状态。
+
+        upgrade_only=True 时不进攻，只把空出来的工人用掉（空闲期完工检查用）。
+        """
         if name:
             th = self.switcher.switch_to(name)
             if th:
@@ -265,13 +302,18 @@ class Orchestrator:
             # 不在这里读就会一直沿用上一轮的陈旧数据
             self.upgrader.refresh_building_state()
 
-        self.session = SessionControl(attacks)
-        logger.info("开始账号 %s 的进攻轮次（本账号 %d 场）",
-                    name or "当前账号", self.session.max_attacks)
+        self.session = SessionControl((0, 0) if upgrade_only else attacks)
+        if upgrade_only:
+            logger.info("账号 %s 有建筑完工，本次只做升级",
+                        name or "当前账号")
+        else:
+            logger.info("开始账号 %s 的进攻轮次（本账号 %d 场）",
+                        name or "当前账号", self.session.max_attacks)
         self._run_session()
 
-        if self.ctx.flags.get("loot_full_stop"):
-            # 资源满了不能进攻，但正该把资源花在升级上，否则这个账号永远不升级
+        if upgrade_only or self.ctx.flags.get("loot_full_stop"):
+            # 资源满了不能进攻，但正该把资源花在升级上，否则这个账号永远不升级；
+            # 空闲期进来是因为有工人空出来了，同样直接升级
             self._upgrade_sweep()
 
         if name and self.ctx.store is not None:
@@ -281,7 +323,7 @@ class Orchestrator:
         """资源已满时的收尾：跑升级流程，直到没得升/没空闲工人或超时。"""
         if not self.config.upgrade.enabled:
             return
-        logger.info("资源已满，转入升级流程（最多 %.0f 秒）", seconds)
+        logger.info("转入升级流程（最多 %.0f 秒）", seconds)
         deadline = time.time() + seconds
         last_state, stuck_since = None, 0.0
         while time.time() < deadline:

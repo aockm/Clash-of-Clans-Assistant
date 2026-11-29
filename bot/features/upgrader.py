@@ -41,9 +41,16 @@ class Upgrader(Feature):
     DURATION_BAND = (140, 15, 128, 30)
     CLOSE_INTERVAL = 1.2               # 连续点关闭的最小间隔（秒）
     # 新建建筑行点了会进“放置模式”：建造列表消失、只剩主村庄 HUD，
-    # 画面上多出一个红底白叉的取消按钮。当前策略是不放新建筑，点取消跳过。
+    # 幽灵建筑正上方固定跟着一个红底白叉（取消）和一个绿底白勾（确认）。
+    # 位置不合法时建筑变红、对勾变灰，据此判断能不能放。
     PLACE_WAIT = 1.2                   # 点行后等确认框的最短时间（秒）
     PLACE_GIVE_UP = 4.0                # 找不到取消按钮就放弃这一行的时限（秒）
+    # 双指缩放后地图边缘空出来的草地，按顺序试（视频坐标）
+    PLACE_CANDIDATES = ((900, 180), (360, 190), (700, 445), (960, 390),
+                        (470, 430), (640, 120))
+    PLACE_CONFIRM_DX = 37              # 对勾相对取消按钮的水平偏移（视频像素）
+    PLACE_GHOST_DX = -25               # 幽灵建筑身上一点，用来起手拖动
+    PLACE_GHOST_DY = 40
 
     def run(self) -> bool:
         cfg = self.ctx.config.upgrade
@@ -65,6 +72,12 @@ class Upgrader(Feature):
                 return True      # 刚点完行，等确认框/放置画面稳定
             if time.time() - flags.get("upgrade_place_cancel_at", 0.0) < 1.5:
                 return True
+            place = self._placement_confirm_ok(frame) if await_at else None
+            if place:
+                if not flags.get("upgrade_place_zoomed"):
+                    # 先把地图缩到最小，村庄外围的空地才露出来，再重新进列表放置
+                    return self._zoom_and_reenter(frame, place)
+                return self._handle_placement(frame, place)
             if self._skip_placement(frame):
                 return True
             return False if disabled else self._open_menu(frame)
@@ -322,11 +335,124 @@ class Upgrader(Feature):
                 self._fail("确认框既没有升级按钮也没有关闭按钮")
         return True
 
+    def _placement_confirm_ok(self, frame: np.ndarray) -> tuple[int, int, bool] | None:
+        """放置模式：返回 (取消按钮中心x, 中心y, 当前位置能否放置)。
+
+        对勾按钮颜色是关键：能放是亮绿色，放不下会变灰（190,190,190 左右）。
+        """
+        box = self._placement_cancel_btn(frame)
+        if not box:
+            return None
+        x, y, w, h = box
+        # 放置模式的两个按钮固定在 22×22 视频像素左右，大块红色区域一律不算
+        if not (17 <= w <= 30 and 17 <= h <= 30):
+            return None
+        cx, cy = x + w // 2, y + h // 2
+        bx = cx + self.PLACE_CONFIRM_DX
+        roi = frame[max(0, cy - h // 2):cy + h // 2 + 1,
+                    max(0, bx - w // 2):bx + w // 2 + 1].astype(int)
+        if roi.size == 0:
+            return None
+        blue, green, red = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
+        # 对勾按钮里一定有白色勾形；草地/别的红色元素没有白色，据此排除误判
+        white = float(((blue > 200) & (green > 200) & (red > 200)).mean())
+        if white < 0.05:
+            return None
+        # 能放时按钮是绿底（绿像素过半），放不下时整块变灰
+        ratio = float(((green - red > 25) & (green > 140)).mean())
+        return cx, cy, ratio > 0.35
+
+    def _zoom_and_reenter(self, frame: np.ndarray,
+                          place: tuple[int, int, bool]) -> bool:
+        """新建建筑先回村庄主页把地图缩小，再重新打开列表面板继续放置。"""
+        flags = self.ctx.flags
+        cx, cy, _ = place
+        row_y = flags.get("upgrade_await_last_y", 0)
+
+        self.ctx.actions.tap(cx, cy)          # 取消当前这次放置
+        flags["upgrade_place_cancel_at"] = time.time()
+        time.sleep(0.8)
+        latest = self.ctx.frames.get_latest()
+        again = self._placement_confirm_ok(latest) if latest is not None else None
+        if again:
+            self.ctx.actions.tap(again[0], again[1])   # 没退出放置模式，再取消一次
+            time.sleep(0.6)
+        elif (latest is not None
+              and self.ctx.classifier.classify(latest).state == GameState.BUILDER_MENU):
+            self._close_menu_now()            # 取消后回到列表的话，把列表也关掉
+        flags["upgrade_place_zoomed"] = True
+
+        touch = self.ctx.touch
+        if touch is None:
+            logger.warning("没有 scrcpy 触控通道，无法缩小地图，放弃新建建筑")
+            flags["upgrade_tried"] = flags.get("upgrade_tried", []) + [row_y]
+            return True
+        h, w = frame.shape[:2]
+        logger.info("新建建筑：先双指缩小地图，再重新进列表放置（y=%d）", row_y)
+        touch.pinch_in(w // 2, int(h * 0.5))
+        time.sleep(0.8)
+
+        # 地图缩小后这一行要能再点一次，否则会被 upgrade_tried 挡掉
+        tried = flags.get("upgrade_tried", [])
+        flags["upgrade_tried"] = [t for t in tried if abs(t - row_y) > 8]
+        flags.pop("upgrade_await_at", None)
+        flags["upgrade_last_try"] = (time.time()
+                                     - self.ctx.config.upgrade.cooldown + 2.0)
+        return True
+
+    def _handle_placement(self, frame: np.ndarray,
+                          place: tuple[int, int, bool]) -> bool:
+        """地图已经缩小：当前位置能放就直接确认，否则逐个候选点试着拖过去。"""
+        cx, cy, valid = place
+        row_y = self.ctx.flags.get("upgrade_await_last_y", 0)
+        if valid:
+            self._place_confirm(cx, cy, row_y, "默认位置")
+            return True
+
+        for gx, gy in self.PLACE_CANDIDATES:
+            self.ctx.actions.swipe(cx + self.PLACE_GHOST_DX,
+                                   cy + self.PLACE_GHOST_DY, gx, gy, 0.8)
+            time.sleep(0.7)
+            latest = self.ctx.frames.get_latest()
+            if latest is None:
+                continue
+            now_place = self._placement_confirm_ok(latest)
+            if not now_place:
+                break
+            cx, cy, valid = now_place
+            if valid:
+                self._place_confirm(cx, cy, row_y, f"候选点({gx},{gy})")
+                return True
+
+        # 所有候选点都放不下：点取消，放弃这一行，换下一个升级
+        self.ctx.actions.tap(cx, cy)
+        flags = self.ctx.flags
+        flags["upgrade_place_cancel_at"] = time.time()
+        flags["upgrade_tried"] = flags.get("upgrade_tried", []) + [row_y]
+        flags.pop("upgrade_await_at", None)
+        flags["upgrade_last_try"] = (time.time()
+                                     - self.ctx.config.upgrade.cooldown + 2.0)
+        logger.info("新建建筑没有可用空位，放弃该行 y=%d", row_y)
+        return True
+
+    def _place_confirm(self, cx: int, cy: int, row_y: int, how: str) -> None:
+        """点对勾确认放置，放置成功等同于一次升级。"""
+        self.ctx.actions.tap(cx + self.PLACE_CONFIRM_DX, cy)
+        flags = self.ctx.flags
+        now = time.time()
+        flags["upgrade_done"] = now
+        flags["upgrade_exhausted"] = False
+        flags["upgrade_failures"] = 0
+        flags["upgrade_last_try"] = now
+        flags.pop("upgrade_await_at", None)
+        flags.pop("upgrade_tried", None)      # 村庄多了新建筑，列表会重排
+        logger.info("新建建筑已确认放置（%s，行 y=%d）", how, row_y)
+
     def _skip_placement(self, frame: np.ndarray) -> bool:
-        """点完列表行却停在主村庄 = 进了新建建筑的放置模式，点取消跳过这一行。
+        """认不出放置按钮时的兜底：按超时放弃这一行，绝不按返回键。
 
         放置模式下按返回键会弹“确定退出游戏”，可能把游戏关掉，所以只认那个
-        红底白叉的取消按钮；找不到就过一会儿放弃，绝不去点返回键。
+        红底白叉的取消按钮；找不到就过一会儿放弃。
         """
         flags = self.ctx.flags
         now = time.time()

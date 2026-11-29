@@ -63,7 +63,9 @@ class AccountSwitcher:
     SWITCH_CLOSE = (98, 50)        # 切换ID页左上角白色 X
     ROW_TAP_X = 880                # 点击账号行的 x
     LIST_SWIPE_X = 1050            # 账号列表区域内滑动的 x
+    MAX_SCROLLS = 12               # 找账号时最多下滑次数（账号多时够用，到底会提前停）
     BADGE = "switch_account_badge"
+    LOGIN_ROW = "switch_login_row"   # 列表最底部那行“登录Supercell ID”
 
     # 账号行内文字相对灰色徽标中心的偏移（视频坐标）
     NAME_X0, NAME_X1 = 720, 1064
@@ -238,30 +240,53 @@ class AccountSwitcher:
                     self.TH_DY1 - self.TH_DY0))
 
     def _locate_account(self, name: str) -> dict | None:
-        """在切换ID页查找账号；没找到就向下滚动列表继续找。"""
-        before: list[str] = []
-        for attempt in range(4):
+        """在切换ID页查找账号：没找到就向下滚动，直到列表不再变化（滚到底）。"""
+        previous: list[str] = []
+        for n in range(self.MAX_SCROLLS):
+            rows: list[dict] = []
             for _ in range(3):          # 等淡入/滚动动画结束再读
                 rows = self._read_accounts()
                 target = self._pick(rows, name)
                 if target is not None:
-                    logger.info("账号 %s 位于列表第 %d 行（y=%d）",
-                                name, len(rows), target["y"])
+                    logger.info("账号 %s 位于列表 y=%d（第 %d 次读取）",
+                                name, target["y"], n + 1)
                     return target
                 if rows:
                     break
                 time.sleep(0.8)
-            if not rows or attempt == 3:
+            names = [r["name"] for r in rows]
+            if self._at_list_bottom():
+                logger.info("列表底部已出现“登录Supercell ID”，未找到 %s", name)
                 break
-            if [r["name"] for r in rows] == before:
-                logger.info("账号列表已到底，未找到 %s", name)
+            if self._same_rows(names, previous):
+                logger.info("账号列表已滑到最底（滑动 %d 次），未找到 %s",
+                            n, name)
                 break
-            before = [r["name"] for r in rows]
-            logger.info("列表未找到 %s，向下滚动继续查找", name)
+            previous = names
+            logger.info("列表未找到 %s，向下滚动继续查找（第 %d 次）", name, n + 1)
             self._scroll_list(up=True)
             time.sleep(0.8)
-        logger.info("切换ID页（已滚动）仍未找到 %s", name)
+        logger.info("切换ID页（已滚动到底）仍未找到 %s", name)
         return None
+
+    def _at_list_bottom(self) -> bool:
+        """滑到最底时列表会出现“登录Supercell ID”行；看到它就能立刻判定到底。"""
+        frame = self._grab()
+        if frame is None:
+            return False
+        return self.ctx.matcher.match(frame, self.LOGIN_ROW,
+                                      threshold=0.85) is not None
+
+    @staticmethod
+    def _same_rows(now: list[str], before: list[str]) -> bool:
+        """两次数到的账号是否同一批（滚动到底后内容不再变化）。
+
+        OCR 偶尔会把某个名字认错一两个字母，允许 1 行不同，避免误判成“还有新内容”。
+        """
+        if not now or not before or len(now) != len(before):
+            return False
+        diff = sum(1 for a, b in zip(now, before) if a != b)
+        return diff <= 1
 
     def _scroll_list(self, up: bool) -> None:
         """在账号列表区域滑动；up=True 表示内容上移（看下面的账号）。"""
