@@ -33,6 +33,14 @@ class Upgrader(Feature):
     ARMY_ICON_ROI = (1060, 40, 220, 500)  # 军队升级页的货币图标列更靠左
     CLOCK_ICON = "upgrade_clock_icon"  # 仅在“升级中”的行上出现（可升级行是普通时钟）
     CLOCK_ROI = (1180, 24, 100, 530)   # 秒表图标列
+    # 城墙行点进来不是普通升级面板：底部卡片是“选择整行/升级更多/升级(金币|圣水)”，
+    # 城墙升级不占工人、没有倒计时，点一次“升级”就升掉选中的一段墙
+    WALL_PANEL = "wall_upgrade_more"
+    WALL_GOLD_BTN = (562, 451)     # 卡片底部“升级（金币）”按钮（视频坐标）
+    WALL_ELIXIR_BTN = (674, 451)   # 卡片底部“升级（圣水）”按钮
+    # 价格文字（20 000）印在按钮上方，资源不够时数字变红，是唯一可靠的可用性信号
+    WALL_PRICE_DX = (-48, 44)
+    WALL_PRICE_DY = (-41, -13)
     # 底部“建筑工人 x/y”与“军队升级 x/y”两个胶囊，x 为剩余可用数
     WORKER_CHIP_ROI = (890, 534, 88, 26)
     ARMY_TAB = (1007, 551)
@@ -66,6 +74,12 @@ class Upgrader(Feature):
                     >= cfg.max_failures)
         if state != GameState.BUILDING_PANEL:
             self.ctx.flags.pop("upgrade_panel_giveup", None)
+
+        # 城墙：点“升级”后还会弹“将城墙升至N级?”确认框，确认后才真正生效。
+        # 城墙没有倒计时、升级完卡片自动收起而建造列表仍然开着，可以接着升下一段
+        wall_at = self.ctx.flags.get("upgrade_wall_at")
+        if wall_at:
+            return self._handle_wall_aftermath(frame, wall_at)
         if state == GameState.MAIN_VILLAGE:
             # 放置模式下状态同样被判成主村庄，必须先识别出来，否则会误点“建造”
             flags = self.ctx.flags
@@ -196,12 +210,17 @@ class Upgrader(Feature):
         # upgrade_tried 故意保留：新建建筑行点了不会弹确认框，
         # 保留已试过的行号才能在重开列表后继续试下一行，而不是原地打转。
         for key in ("upgrade_done", "upgrade_await_at",
-                    "upgrade_close_at",
+                    "upgrade_close_at", "upgrade_wall_at",
+                    "upgrade_wall_confirm", "upgrade_wall_count",
+                    "upgrade_wall_seen_at",
                     "upgrade_buildings_read", "upgrade_menu_seen_at",
                     "upgrade_army_checked"):
             flags.pop(key, None)
 
-        if now - flags.get("upgrade_nobusy_at", 0.0) < cfg.nobuilder_cooldown:
+        # 工人全忙时建筑升不了，但城墙不占工人，还得回去扫列表找城墙，所以冷却短一些
+        nobusy_cooldown = (30 if flags.get("upgrade_wall_only")
+                           else cfg.nobuilder_cooldown)
+        if now - flags.get("upgrade_nobusy_at", 0.0) < nobusy_cooldown:
             return False
         if now - flags.get("upgrade_last_try", 0.0) < cfg.cooldown:
             return False
@@ -240,35 +259,41 @@ class Upgrader(Feature):
         workers = self._read_workers(frame)
         if workers and workers[0] == 0:
             flags["upgrade_nobusy_at"] = now
-            logger.info("工人胶囊 %d/%d：没有空闲工人，暂停建筑升级",
-                        workers[0], workers[1])
+            if not flags.get("upgrade_wall_only"):
+                flags["upgrade_wall_only"] = True
+                logger.info("工人胶囊 %d/%d：没有空闲工人，改为只找城墙升级",
+                            workers[0], workers[1])
         else:
-            await_at = flags.get("upgrade_await_at", 0.0)
-            if await_at:
-                if now - await_at <= cfg.confirm_timeout:
-                    return True
-                # 点完这一行既没弹升级确认框、列表也还在：多半是没点中。
-                # 不要按返回键（可能弹“确定退出游戏”），直接换下一行
-                flags.pop("upgrade_await_at", None)
-                logger.info("该行没有弹出升级确认框（列表仍在），跳过 y=%d",
-                            flags.get("upgrade_await_last_y", 0))
-                # 新建建筑会占掉一次冷却，这里缩短，避免每行白等 20 秒
-                flags["upgrade_last_try"] = now - cfg.cooldown + 2.0
-                return True
+            flags.pop("upgrade_wall_only", None)
 
-            for y, kind in self._find_rows(frame):
-                if kind == "gem":
-                    continue
-                tried = flags.setdefault("upgrade_tried", [])
-                if any(abs(y - t) <= 8 for t in tried):
-                    continue
-                tried.append(y)
-                flags["upgrade_await_at"] = now
-                flags["upgrade_await_last_y"] = y
-                logger.info("点击建筑列表行 y=%d（%s，已试 %d 行）", y, kind,
-                            len(tried))
-                self.ctx.actions.tap(cfg.row_x, y)
+        await_at = flags.get("upgrade_await_at", 0.0)
+        if await_at:
+            if self._is_wall_panel(frame):
+                return self._handle_wall(frame)
+            if now - await_at <= cfg.confirm_timeout:
                 return True
+            # 点完这一行既没弹升级确认框、列表也还在：多半是没点中。
+            # 不要按返回键（可能弹“确定退出游戏”），直接换下一行
+            flags.pop("upgrade_await_at", None)
+            logger.info("该行没有弹出升级确认框（列表仍在），跳过 y=%d",
+                        flags.get("upgrade_await_last_y", 0))
+            # 新建建筑会占掉一次冷却，这里缩短，避免每行白等 20 秒
+            flags["upgrade_last_try"] = now - cfg.cooldown + 2.0
+            return True
+
+        for y, kind in self._find_rows(frame):
+            if kind == "gem":
+                continue
+            tried = flags.setdefault("upgrade_tried", [])
+            if any(abs(y - t) <= 8 for t in tried):
+                continue
+            tried.append(y)
+            flags["upgrade_await_at"] = now
+            flags["upgrade_await_last_y"] = y
+            logger.info("点击建筑列表行 y=%d（%s，已试 %d 行）", y, kind,
+                        len(tried))
+            self.ctx.actions.tap(cfg.row_x, y)
+            return True
 
         # 建筑这边没得做，接着看“军队升级”页（法术/兵种，不吃建筑工人）
         if self._try_army_upgrade():
@@ -276,6 +301,130 @@ class Upgrader(Feature):
 
         flags["upgrade_exhausted"] = True
         return self._close_menu(frame, now)
+
+    def _is_wall_panel(self, frame: np.ndarray) -> bool:
+        """城墙卡片底部有“升级更多”按钮，这个按钮只在城墙面板里出现。"""
+        return self.ctx.matcher.match(frame, self.WALL_PANEL,
+                                      threshold=0.85) is not None
+
+    def _wall_button_ready(self, frame: np.ndarray, center) -> bool | None:
+        """“升级”按钮能不能点：看按钮上方的价格文字是不是红的。
+
+        按钮底色在够/不够时几乎一样，只有价钱数字会从白色变成红色；
+        卡片刚弹出来时价格还没画，返回 None 让调用方等下一帧再判。
+        """
+        cx, cy = center
+        x0, x1 = cx + self.WALL_PRICE_DX[0], cx + self.WALL_PRICE_DX[1]
+        y0, y1 = cy + self.WALL_PRICE_DY[0], cy + self.WALL_PRICE_DY[1]
+        band = frame[y0:y1, x0:x1].astype(int)
+        if band.size == 0:
+            return None
+        blue, green, red = band[:, :, 0], band[:, :, 1], band[:, :, 2]
+        red_ratio = float(((red > 120) & (red - green > 60)
+                           & (red - blue > 60)).mean())
+        if red_ratio >= 0.03:
+            return False
+        if float(((red > 190) & (green > 190) & (blue > 190)).mean()) > 0.12:
+            return True
+        return None
+
+    def _handle_wall(self, frame: np.ndarray) -> bool:
+        """城墙行：点卡片底部的“升级”（先金币后圣水），随后还要点一次确认。
+
+        城墙升级不占工人、没有倒计时，升完卡片自动收起、列表还在，
+        所以只清掉记录的行号就能接着升下一段。
+        """
+        now = time.time()
+        flags = self.ctx.flags
+
+        if flags.get("upgrade_wall_at"):
+            return True
+
+        states = [(name, center, self._wall_button_ready(frame, center))
+                  for name, center in (("金币", self.WALL_GOLD_BTN),
+                                       ("圣水", self.WALL_ELIXIR_BTN))]
+        if any(ok is None for _, _, ok in states):
+            # 卡片还在淡入、价格没画出来，先别急着判“升不了”
+            seen = flags.setdefault("upgrade_wall_seen_at", now)
+            if now - seen < 2.5:
+                return True
+            logger.info("城墙卡片的价格一直没识别出来，按升不了处理")
+        else:
+            flags.pop("upgrade_wall_seen_at", None)
+
+        for name, center, ok in states:
+            if not ok:
+                continue
+            flags["upgrade_wall_at"] = now
+            flags["upgrade_wall_confirm"] = True
+            flags.pop("upgrade_await_at", None)
+            # 城墙不吃工人，工人全忙也不该挡住下一轮
+            flags.pop("upgrade_nobusy_at", None)
+            flags["upgrade_failures"] = 0
+            flags["upgrade_exhausted"] = False
+            logger.info("城墙升级：点击“升级”按钮（%s）", name)
+            self.ctx.actions.tap(*center)
+            return True
+
+        self._give_up_row(flags, "城墙金币/圣水都不够")
+        return self._close_wall(frame)
+
+    def _handle_wall_aftermath(self, frame: np.ndarray, wall_at: float) -> bool:
+        """点完城墙“升级”之后：先点确认框，再判断这次到底升没升上去。"""
+        flags = self.ctx.flags
+
+        if flags.get("upgrade_wall_confirm"):
+            confirm = self.ctx.matcher.match(frame, self.CONFIRM_BTN,
+                                            threshold=0.90)
+            if confirm:
+                self.ctx.actions.tap(*confirm.center)
+                flags["upgrade_wall_confirm"] = False
+                flags["upgrade_wall_at"] = time.time()   # 从确认这一刻重新计时
+                logger.info("城墙升级：确认“升至下一级”")
+                return True
+            if time.time() - wall_at > 3.0:
+                logger.info("城墙：点击“升级”后没有出现确认框，这次当没升")
+                flags.pop("upgrade_wall_at", None)
+                flags.pop("upgrade_wall_confirm", None)
+            return True
+
+        if time.time() - wall_at < 1.5:
+            return True
+
+        # 确认后卡片会自动收起；卡片或确认框还在说明没升成，收起列表下一轮再来
+        leftover = (self._is_wall_panel(frame)
+                    or self.ctx.matcher.match(frame, self.CONFIRM_BTN,
+                                              threshold=0.90))
+        if leftover:
+            if time.time() - wall_at < 4.0:
+                return True
+            flags.pop("upgrade_wall_at", None)
+            return self._close_wall(frame)
+
+        flags.pop("upgrade_wall_at", None)
+        flags.pop("upgrade_wall_seen_at", None)
+        # 列表还开着，清掉记录的行号，下一轮直接从顶部接着升城墙
+        flags.pop("upgrade_tried", None)
+        count = flags.get("upgrade_wall_count", 0) + 1
+        flags["upgrade_wall_count"] = count
+        logger.info("城墙升级完成（本次第 %d 段），继续扫描建造列表", count)
+        return True
+
+    def _close_wall(self, frame: np.ndarray) -> bool:
+        """城墙卡片没有自己的关闭按钮，直接关右侧建造列表回到村庄。"""
+        now = time.time()
+        flags = self.ctx.flags
+        if now - flags.get("upgrade_close_at", 0.0) < self.CLOSE_INTERVAL:
+            return True
+        flags["upgrade_close_at"] = now
+        m = self.ctx.matcher.match(frame, self.MENU_CLOSE, threshold=0.90)
+        if m:
+            logger.info("关闭建造列表（城墙卡片跟着一起收起）")
+            self.ctx.actions.tap(*m.center)
+            return True
+        logger.info("没找到列表关闭按钮，按返回键收起城墙卡片")
+        self.ctx.adb.key_back()
+        return True
 
     def _handle_confirm(self, frame: np.ndarray) -> bool:
         """升级确认框；若提示工人都在忙则关掉弹窗并暂停升级。"""
