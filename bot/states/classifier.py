@@ -18,6 +18,14 @@ class StateClassifier:
         (GameState.REWARD, "loading_reward_chest"),
         (GameState.REWARD, "star_bonus_collect_btn"),
         (GameState.REWARD, "reward_card_continue_btn"),
+        # 部落战流程：确认进攻弹窗 / 敌方目标信息里的“进攻”都是绿色按钮，
+        # 必须排在升级确认框之前，否则会被误判成 BUILDING_PANEL
+        (GameState.CLAN_WAR_CONFIRM, "clan_war_confirm_btn"),
+        # 部落战结算页按钮是“战争地图”，不认出来会一直卡在结算页
+        (GameState.CLAN_WAR_RESULT, "clan_war_result_map_btn"),
+        (GameState.CLAN_WAR_TARGET, "clan_war_attack_btn"),
+        (GameState.CLAN_WAR_ENEMY, "clan_war_go_self_btn"),
+        (GameState.CLAN_WAR, "clan_war_go_enemy_btn"),
         # 升级确认框 / 建筑升级列表：绿色按钮与结算按钮相似，必须排在 RESULTS 前面
         (GameState.BUILDING_PANEL, "upgrade_confirm_btn"),
         (GameState.BUILDING_PANEL, "builder_busy_dialog"),
@@ -45,6 +53,9 @@ class StateClassifier:
         "loading_reward_chest": 0.78,   # 宝箱图案随奖励档位变化，相似度只有 ~0.83
         "reward_card_continue_btn": 0.85,
         "upgrade_confirm_btn": 0.90,
+        "clan_war_confirm_btn": 0.95,
+        "clan_war_result_map_btn": 0.85,
+        "clan_war_attack_btn": 0.90,
         "upgrade_dialog_close": 0.95,
         "battle_giveup_btn": 0.85,
         "builder_menu_title": 0.90,
@@ -54,6 +65,13 @@ class StateClassifier:
         "switch_account_title": 0.90,
     }
 
+    # 某些模板会和别的状态的模板同时命中，需要靠"同屏还有没有更排他的模板"来区分
+    EXCLUSIVES = {
+        # 部落战结算页和普通战斗结算页几乎一样，只有底部绿色按钮文字不同
+        # （战争地图 / 回营）：能认到“回营”就说明是普通结算页，不能判成部落战
+        "clan_war_result_map_btn": ("results_return_home",),
+    }
+
     def __init__(self, matcher: TemplateMatcher, confirm_frames: int = 2) -> None:
         self._matcher = matcher
         self._confirm = confirm_frames
@@ -61,13 +79,25 @@ class StateClassifier:
 
     def classify(self, frame: np.ndarray) -> StateResult:
         for state, tpl in self.PRIORITY:
-            if self._matcher.match(frame, tpl, threshold=self.THRESHOLDS.get(tpl, 0.8)):
-                self._history.append(state)
-                if self._confirmed(state):
-                    return StateResult(state=state, confidence=1.0)
-                return StateResult(state=GameState.UNKNOWN, confidence=0.5)
+            if not self._matcher.match(frame, tpl,
+                                        threshold=self.THRESHOLDS.get(tpl, 0.8)):
+                continue
+            if self._excluded(tpl, frame):
+                continue
+            self._history.append(state)
+            if self._confirmed(state):
+                return StateResult(state=state, confidence=1.0)
+            return StateResult(state=GameState.UNKNOWN, confidence=0.5)
         self._history.append(GameState.UNKNOWN)
         return StateResult(state=GameState.UNKNOWN, confidence=0.0)
+
+    def _excluded(self, tpl: str, frame: np.ndarray) -> bool:
+        """命中了该模板，但同屏还有更排他的模板，说明不是当前状态。"""
+        for other in self.EXCLUSIVES.get(tpl, ()):
+            if self._matcher.match(frame, other,
+                                   threshold=self.THRESHOLDS.get(other, 0.8)):
+                return True
+        return False
 
     def _confirmed(self, state: GameState) -> bool:
         recent = self._history[-self._confirm:]

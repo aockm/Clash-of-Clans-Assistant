@@ -31,6 +31,17 @@ deploy:
   map_bottom: 365             # 卡牌栏起始 y，边界线低于此值会被遮挡
   max_recenter: 3             # 底部边界被遮挡时，最多向下拖动地图的次数
 
+clan_war:
+  enabled: false                # 开启后主村庄优先走部落战流程（取代常规搜对手）
+  attacks_per_session: 2        # 每个账号每轮最多打几场部落战
+  scroll_max: 8                 # 找不到推荐目标时最多扫描步数（含回顶部）
+  map_prep_scrolls: 2           # 扫描前先把地图拖回顶部的次数
+  scroll_interval: 1.0          # 两次滑动的最小间隔（秒）
+  map_x: 640                    # 战争地图滑动的 x（视频坐标）
+  map_swipe_top: 160            # 滑动起点/终点 y
+  map_swipe_bottom: 460
+  back_interval: 1.0            # 返回主村庄时连续点返回键的间隔
+
 battle_end:
   sample_interval: 5          # 摧毁率/战利品采样间隔（秒）
   stable_samples: 3           # 连续多少次采样摧毁率不变视为稳定
@@ -54,7 +65,6 @@ accounts:
     - OriginalALiang
     - SolidCuiCHan
     - MudBottleAlley
-    - SolidCuiChan
     - LiuXianYang
     - ClassyQiJingChun
     - TheBirdInCage

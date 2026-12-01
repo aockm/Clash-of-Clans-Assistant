@@ -27,6 +27,16 @@ SUGGESTED_NAMES = [
     "results_return_home",
     "battle_end_battle_btn",
     "popup_close",
+    # 部落战流程
+    "main_village_clan_war_btn",
+    "main_village_clan_war_btn_top",
+    "clan_war_go_enemy_btn",
+    "clan_war_go_self_btn",
+    "clan_war_recommend_target",
+    "clan_war_attack_btn",
+    "clan_war_confirm_btn",
+    "clan_war_result_map_btn",
+    "clan_war_back_btn",
 ]
 
 WINDOW = "crop templates"

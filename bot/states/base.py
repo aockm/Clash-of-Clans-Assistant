@@ -24,6 +24,11 @@ class GameState(enum.Enum):
     BUILDING_PANEL = "building_panel"  # 建筑信息面板 / 升级确认框
     SETTINGS = "settings"              # 设置弹窗
     SWITCH_ACCOUNT = "switch_account"  # Supercell ID 切换ID页
+    CLAN_WAR = "clan_war"                 # 部落战地图（我军侧，有“去敌军”）
+    CLAN_WAR_ENEMY = "clan_war_enemy"     # 部落战地图（敌军侧，有“去我军”/推荐目标）
+    CLAN_WAR_TARGET = "clan_war_target"   # 敌方目标信息面板（有“进攻”）
+    CLAN_WAR_CONFIRM = "clan_war_confirm" # 确认进攻弹窗（有确认“进攻”）
+    CLAN_WAR_RESULT = "clan_war_result"   # 部落战战斗结算页（按钮是“战争地图”）
     POPUP = "popup"                  # 各类弹窗（最高打断优先级）
 
 

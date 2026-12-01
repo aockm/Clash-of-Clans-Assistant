@@ -16,6 +16,7 @@ from bot.device.scrcpy_session import ScrcpySession
 from bot.device.touch_injector import ScrcpyTouch
 from bot.features.attacker import Attacker
 from bot.features.account_switcher import AccountSwitcher
+from bot.features.clan_war import ClanWar
 from bot.features.deployer import Deployer
 from bot.features.finisher import Finisher
 from bot.features.reward import RewardCollector
@@ -69,6 +70,7 @@ class GameContext:
     touch: ScrcpyTouch | None = None  # scrcpy 多点触控（双指缩放）
     store: AccountStore | None = None      # 账号状态存储（Redis）
     account_name: str | None = None        # 当前登录账号名
+    session: Any = None                    # 当前会话控制（特性里提前收工用）
 
 
 class Orchestrator:
@@ -76,6 +78,8 @@ class Orchestrator:
 
     HOME_BTN = (64, 520)   # 搜索页左下角“回营”按钮（视频坐标）
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
+    LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
+    LOADING_TIMEOUT = 300.0       # 加载卡住超过该时长（秒）就重启游戏
 
     def __init__(self, config: Config) -> None:
         level = logging.DEBUG if config.debug else config.log_level
@@ -120,13 +124,17 @@ class Orchestrator:
         self.fallback_capture = FallbackCapture(adb)
         self.fallback_handler = FallbackHandler(self.ctx)
         self.session = SessionControl(config.safety.max_attacks_per_session)
+        self.ctx.session = self.session
         self.reward = RewardCollector(self.ctx)
         self.switcher = AccountSwitcher(self.ctx, self._grab_frame, self.reward)
 
         # 奖励优先：宝箱/胜利之星弹窗可能盖在任何画面上，先收掉再做别的
         self.upgrader = Upgrader(self.ctx)
-        self.features = [self.reward, self.upgrader, Attacker(self.ctx),
-                         Deployer(self.ctx), Finisher(self.ctx)]
+        self.clan_war = ClanWar(self.ctx)
+        # 部落战在升级/常规进攻之前：开启时从主村庄优先走部落战流程
+        self.features = [self.reward, self.clan_war, self.upgrader,
+                         Attacker(self.ctx), Deployer(self.ctx),
+                         Finisher(self.ctx)]
 
         self._debug_dir = self._make_debug_dir() if config.debug else None
         self._debug_seq = 0
@@ -303,6 +311,7 @@ class Orchestrator:
             self.upgrader.refresh_building_state()
 
         self.session = SessionControl((0, 0) if upgrade_only else attacks)
+        self.ctx.session = self.session
         if upgrade_only:
             logger.info("账号 %s 有建筑完工，本次只做升级",
                         name or "当前账号")
@@ -425,7 +434,8 @@ class Orchestrator:
         """关键流程标志的快照，日志里用来还原“为什么没下兵/没开打”。"""
         keys = ("attack_accepted", "deployed", "await_confirm", "needs_home",
                 "next_attempts", "battle_zoomed", "upgrade_done",
-                "upgrade_await_at", "upgrade_menu_at")
+                "upgrade_await_at", "upgrade_menu_at",
+                "clan_war_active", "clan_war_done", "clan_war_attacks")
         return "{" + ", ".join(f"{k}={self.ctx.flags.get(k)}" for k in keys
                                if self.ctx.flags.get(k)) + "}"
 
@@ -433,6 +443,9 @@ class Orchestrator:
         frame = self.ctx.frames.get_latest()
         if frame is None:
             frame = self.fallback_capture.capture()
+        # 加载卡死看护：战斗加载画面长时间不变就重启游戏，否则整轮卡在这里
+        if self._guard_loading_stuck(frame):
+            return
         state = self.ctx.classifier.classify(frame).state
         self._save_debug_frame(frame, state)
         if state != self._last_state:
@@ -469,7 +482,8 @@ class Orchestrator:
                 self.ctx.flags["deployed"] = False
                 self.ctx.flags["await_confirm"] = False
                 self.ctx.flags["battle_history"] = []
-            if self._loot_full(frame):
+            # 部落战不受资源上限限制：金币/圣水满了也要照常进部落战出手
+            if not self.config.clan_war.enabled and self._loot_full(frame):
                 return
             # 本账号场次已打完：只等回村收尾，不再开新的一轮搜索
             if (self.session.should_stop()
@@ -485,6 +499,43 @@ class Orchestrator:
                     break
             except NotImplementedError:
                 continue
+
+    def _guard_loading_stuck(self, frame) -> bool:
+        """加载画面看护：进入战斗后会先白屏加载，正常几秒到几十秒就过去。
+
+        卡住（网络/服务端问题）时画面会一直停在接近纯白的加载页，
+        超过 LOADING_TIMEOUT 就强杀重进游戏，别让整轮任务卡死在白屏上。
+        """
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if float(gray.mean()) < self.LOADING_BRIGHTNESS:
+            self.ctx.flags.pop("loading_since", None)
+            return False
+        since = self.ctx.flags.get("loading_since")
+        if since is None:
+            since = self.ctx.flags["loading_since"] = time.time()
+            logger.info("进入加载画面，开始计时")
+        waited = time.time() - since
+        if waited < self.LOADING_TIMEOUT:
+            return True
+        logger.warning("加载画面已卡住 %.0f 秒，强杀重进游戏", waited)
+        self.ctx.flags.pop("loading_since", None)
+        self._restart_game()
+        return True
+
+    def _restart_game(self) -> None:
+        """强杀并重新拉起游戏，清掉战斗相关标志（那一场已经废了）。"""
+        pkg = self.config.device.game_package
+        try:
+            self.ctx.adb.force_stop_app(pkg)
+            time.sleep(2.0)
+            self.ctx.adb.launch_app(pkg)
+            logger.info("已重新拉起游戏，等待回到村庄")
+        except Exception:
+            logger.exception("重启游戏失败")
+        for key in ("attack_accepted", "deployed", "await_confirm", "needs_home",
+                    "battle_zoomed", "battle_history", "next_attempts",
+                    "last_sample", "base_center"):
+            self.ctx.flags.pop(key, None)
 
     def _attack_unavailable(self, frame) -> bool:
         """搜索页提示“暂时无法攻击此村庄”：点回营退出搜索，本号到此为止，换下一个号。

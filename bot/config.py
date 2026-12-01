@@ -71,6 +71,19 @@ class UpgradeConfig:
 
 
 @dataclass
+class ClanWarConfig:
+    enabled: bool = False
+    attacks_per_session: int = 2   # 每个账号每轮最多打几场部落战
+    scroll_max: int = 8            # 找不到推荐目标时最多扫描步数（含回顶部）
+    map_prep_scrolls: int = 2      # 扫描前先把地图拖回顶部的次数
+    scroll_interval: float = 1.0   # 两次滑动的最小间隔（秒）
+    map_x: int = 640               # 战争地图滑动的 x（视频坐标）
+    map_swipe_top: int = 160       # 滑动起点/终点 y
+    map_swipe_bottom: int = 460
+    back_interval: float = 1.0     # 返回主村庄时连续点返回键的间隔
+
+
+@dataclass
 class BattleEndConfig:
     sample_interval: float = 3.0
     stable_samples: int = 3
@@ -112,6 +125,7 @@ class Config:
     safety: SafetyConfig = field(default_factory=SafetyConfig)
     attack: AttackConfig = field(default_factory=AttackConfig)
     deploy: DeployConfig = field(default_factory=DeployConfig)
+    clan_war: ClanWarConfig = field(default_factory=ClanWarConfig)
     battle_end: BattleEndConfig = field(default_factory=BattleEndConfig)
     upgrade: UpgradeConfig = field(default_factory=UpgradeConfig)
     accounts: AccountConfig = field(default_factory=AccountConfig)
@@ -137,6 +151,8 @@ def load_config(path: str | Path) -> Config:
         if "card_slot_start" in d:
             d["card_slot_start"] = tuple(d["card_slot_start"])
         cfg.deploy = DeployConfig(**d)
+    if c := raw.get("clan_war"):
+        cfg.clan_war = ClanWarConfig(**c)
     if b := raw.get("battle_end"):
         cfg.battle_end = BattleEndConfig(**b)
     if u := raw.get("upgrade"):

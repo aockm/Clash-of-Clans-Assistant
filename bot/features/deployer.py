@@ -24,6 +24,7 @@ class Deployer(Feature):
     RECENTER_START_Y = 320
     RECENTER_DURATION = 0.6
     RAPID_SETTLE = 0.25   # 连点一轮后等帧缓冲追上再判断卡牌是否耗尽
+    ZOOM_TIMES = 2        # 双指捏合次数：一次未必到最小缩放，点到整村可见为止
 
     def run(self) -> bool:
         frame = self.ctx.frames.get_latest()
@@ -97,7 +98,11 @@ class Deployer(Feature):
         return " ".join(items)
 
     def _zoom_out(self, frame: np.ndarray) -> np.ndarray:
-        """进入敌方村庄先双指捏合缩小地图，确保整个村庄可见再做部署。"""
+        """进入敌方村庄先双指捏合缩小地图，确保整个村庄可见再做部署。
+
+        部落战从战争地图进战斗时视角更近，捏合一次不一定到最小缩放，
+        所以连续捏合几次（已到最小缩放时多点一次不会再变小）。
+        """
         if self.ctx.flags.get("battle_zoomed"):
             return frame
         touch = self.ctx.touch
@@ -106,10 +111,11 @@ class Deployer(Feature):
             return frame
 
         h, w = frame.shape[:2]
-        logger.info("缩小敌方地图（双指捏合）")
-        if not touch.pinch_in(w // 2, int(h * 0.55)):
-            return frame
-        time.sleep(0.8)
+        logger.info("缩小敌方地图（双指捏合 %d 次）", self.ZOOM_TIMES)
+        for _ in range(self.ZOOM_TIMES):
+            if not touch.pinch_in(w // 2, int(h * 0.55)):
+                break
+            time.sleep(0.6)
         self.ctx.flags["battle_zoomed"] = True
         latest = self.ctx.frames.get_latest()
         return latest if latest is not None else frame
