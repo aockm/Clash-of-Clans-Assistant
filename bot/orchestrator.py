@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import numpy as np
 
 from bot.account_store import AccountStore
 from bot.config import Config
@@ -28,6 +29,7 @@ from bot.states.classifier import StateClassifier
 from bot.states.base import GameState
 from bot.states.fallback import FallbackHandler
 from bot.states.navigator import Navigator
+from bot.uploader import R2Uploader
 from bot.vision.edge_detector import RedZoneEdgeDetector
 from bot.vision.loot_meter import LootMeter
 from bot.vision.ocr_engine import OcrEngine
@@ -127,6 +129,8 @@ class Orchestrator:
         self.ctx.session = self.session
         self.reward = RewardCollector(self.ctx)
         self.switcher = AccountSwitcher(self.ctx, self._grab_frame, self.reward)
+        self.uploader = R2Uploader(config.r2)
+        self._round_started_at = time.time()   # 本轮启动时刻（判断是不是早上那一轮）
 
         # 奖励优先：宝箱/胜利之星弹窗可能盖在任何画面上，先收掉再做别的
         self.upgrader = Upgrader(self.ctx)
@@ -173,6 +177,7 @@ class Orchestrator:
         跑到启动点时如果还在跑，就让当前轮跑完，不中途重启。
         """
         while True:
+            self._round_started_at = time.time()
             self.ctx.adb.wake()
             if self._ensure_game_running():
                 self._run_accounts()
@@ -325,8 +330,43 @@ class Orchestrator:
             # 空闲期进来是因为有工人空出来了，同样直接升级
             self._upgrade_sweep()
 
+        if name:
+            self._capture_monitor(name)   # 早上那一轮：截建筑列表存档并上传
+
         if name and self.ctx.store is not None:
             self._record_account_state(name)
+
+    def _capture_monitor(self, name: str) -> None:
+        """早上那一轮跑完后，给每个账号截一张完整村庄图并上传。
+
+        截图时先把建筑列表打开（方便看各建筑状态），截的是整屏原图，
+        文件路径为 {账号}/main-village.png。
+        """
+        cfg = self.config.monitor
+        if not cfg.enabled:
+            return
+        if time.localtime(self._round_started_at).tm_hour != cfg.hour:
+            return
+        frame = self.upgrader.open_building_list()
+        if frame is None:
+            logger.warning("账号 %s 监控截图失败：建筑列表没打开", name)
+            return
+        try:
+            # 用设备原生截图取图：视频流偶发会有一块没刷新的旧画面，分辨率也更低
+            try:
+                raw = np.array(self.ctx.adb.device.screenshot())
+                shot = cv2.cvtColor(raw, cv2.COLOR_RGB2BGR)
+            except Exception:
+                logger.warning("账号 %s 原生截图失败，退回视频帧", name)
+                shot = frame
+            output_dir = Path(cfg.output_dir) / name
+            output_dir.mkdir(parents=True, exist_ok=True)
+            shot_path = output_dir / "main-village.png"
+            cv2.imwrite(str(shot_path), shot)
+            logger.info("账号 %s 监控截图已保存：%s", name, shot_path)
+            self.uploader.upload(shot_path, f"{name}/main-village.png")
+        finally:
+            self.upgrader.close_building_list()
 
     def _upgrade_sweep(self, seconds: float = 180.0) -> None:
         """资源已满时的收尾：跑升级流程，直到没得升/没空闲工人或超时。"""

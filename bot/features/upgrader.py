@@ -168,6 +168,30 @@ class Upgrader(Feature):
             logger.info("账号 %s 建造列表已关闭", name)
         return True
 
+    def open_building_list(self, timeout: float = 8.0) -> np.ndarray | None:
+        """在主村庄打开建造列表，返回列表打开后的画面（打不开返回 None）。
+
+        监控截图用：截的就是这个建筑列表，截完调用 close_building_list()。
+        """
+        frame = self.ctx.frames.get_latest()
+        if frame is None:
+            return None
+        if self.ctx.matcher.match(frame, self.MENU_CLOSE, threshold=0.90):
+            return frame         # 列表本来就开着（上一轮没关），直接截
+        button = self.ctx.matcher.match(frame, self.BUILD_BTN, threshold=0.90)
+        if not button:
+            logger.info("未找到建造按钮，跳过建筑列表截图")
+            return None
+        self.ctx.actions.tap(*button.center)
+        if not self._wait_state(GameState.BUILDER_MENU, timeout):
+            logger.warning("点击建造后未出现建筑列表")
+            return None
+        time.sleep(0.8)          # 等列表滚动/淡入稳定再截
+        return self.ctx.frames.get_latest()
+
+    def close_building_list(self) -> None:
+        self._close_menu_now()
+
     def _close_menu_now(self) -> bool:
         """关掉建造列表并用状态确认真的退出了，必要时用返回键兜底。"""
         for attempt in range(2):

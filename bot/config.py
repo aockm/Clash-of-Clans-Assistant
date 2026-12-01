@@ -120,6 +120,25 @@ class ScheduleConfig:
 
 
 @dataclass
+class MonitorConfig:
+    enabled: bool = True
+    hour: int = 6                     # 每天这个小时启动的那一轮跑完后，给每个账号截一张村庄图
+    output_dir: str = "screenshots/monitor"   # 截图落盘目录（上传用的就是这张）
+
+
+@dataclass
+class R2Config:
+    """Cloudflare R2 上传凭证，单独放在 config/r2.yaml，不进 bot.yaml。"""
+
+    enabled: bool = False
+    endpoint: str = ""
+    bucket: str = ""
+    access_key: str = ""
+    secret_key: str = ""
+    public_base: str = ""
+
+
+@dataclass
 class Config:
     device: DeviceConfig = field(default_factory=DeviceConfig)
     safety: SafetyConfig = field(default_factory=SafetyConfig)
@@ -131,9 +150,20 @@ class Config:
     accounts: AccountConfig = field(default_factory=AccountConfig)
     redis: RedisConfig = field(default_factory=RedisConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    monitor: MonitorConfig = field(default_factory=MonitorConfig)
+    r2: R2Config = field(default_factory=R2Config)
     templates_dir: Path = Path("assets/templates")
     debug: bool = False          # debug 模式：DEBUG 日志 + 每帧画面存到 screenshots/debug/
     log_level: str = "INFO"
+
+
+def load_r2_config(path: str | Path) -> R2Config:
+    """读取独立的 R2 凭证文件；没有这个文件就当没配置，不影响主流程。"""
+    p = Path(path)
+    if not p.exists():
+        return R2Config()
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return R2Config(**raw)
 
 
 def load_config(path: str | Path) -> Config:
@@ -163,6 +193,9 @@ def load_config(path: str | Path) -> Config:
         cfg.redis = RedisConfig(**r)
     if s := raw.get("schedule"):
         cfg.schedule = ScheduleConfig(**s)
+    if m := raw.get("monitor"):
+        cfg.monitor = MonitorConfig(**m)
+    cfg.r2 = load_r2_config(Path(path).with_name("r2.yaml"))
     if p := raw.get("paths", {}).get("templates_dir"):
         cfg.templates_dir = Path(p)
     if l := raw.get("logging", {}).get("level"):
