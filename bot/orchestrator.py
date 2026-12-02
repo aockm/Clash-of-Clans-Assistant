@@ -23,7 +23,7 @@ from bot.features.deployer import Deployer
 from bot.features.finisher import Finisher
 from bot.features.reward import RewardCollector
 from bot.features.upgrader import Upgrader
-from bot.run_log import start_run_log
+from bot.run_log import append_round_log, start_run_log
 from bot.safety.randomizer import SafeActions
 from bot.safety.session_control import SessionControl
 from bot.states.classifier import StateClassifier
@@ -179,6 +179,7 @@ class Orchestrator:
         跑到启动点时如果还在跑，就让当前轮跑完，不中途重启。
         """
         while True:
+            round_start = time.time()
             self.ctx.adb.wake()
             if self._ensure_game_running():
                 last = self._run_accounts()
@@ -187,6 +188,10 @@ class Orchestrator:
                 logger.error("多次尝试仍无法启动游戏，本轮跳过")
                 last = None
             self._release_device(last)
+            accounts = self.config.accounts
+            append_round_log(round_start, time.time(),
+                             len(accounts.names) if accounts.enabled
+                             and accounts.names else 1, last)
             if not self.config.schedule.enabled:
                 return
             self._wait_next_round()

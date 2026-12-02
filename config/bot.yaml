@@ -84,6 +84,10 @@ accounts:
     - SwordQiGreatWall
     - DuskRedJoker
     - DuskBlackJoker
+    - DuskAceOfSpades
+    - DuskAceOfHearts
+    - DuskAceDiamond
+    - DuskAceOfClubs
   attacks_per_account: 4      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
   reward_taps: 5              # 切号加载页出现宝箱奖励时连续点击次数
   th_cache_hours: 168         # 大本营等级缓存有效期（7 天），过期后重新识别

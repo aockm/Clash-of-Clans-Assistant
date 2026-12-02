@@ -1,8 +1,14 @@
+import csv
 import logging
 import time
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 RUN_LOG_DIR = Path("logs")
+ROUND_CSV = RUN_LOG_DIR / "rounds.csv"
+ROUND_CSV_HEADER = ("日期", "开始时间", "结束时间", "用时(分钟)",
+                    "账号数", "最后账号")
 FILE_FORMAT = ("%(asctime)s.%(msecs)03d %(levelname)-7s [%(name)s] "
                "%(funcName)s:%(lineno)d | %(message)s")
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -35,3 +41,32 @@ def start_run_log(console_level: int = logging.INFO) -> Path:
                   "wetest"):
         logging.getLogger(noisy).setLevel(logging.INFO)
     return path
+
+
+def append_round_log(start: float, end: float, accounts: int,
+                     last_account: str | None) -> None:
+    """追加一行“本轮跑了多久”到 logs/rounds.csv。
+
+    start/end 是本轮的开始与收工时刻（epoch 秒）。文件不存在时先写表头，
+    表头用带 BOM 的 UTF-8，Excel 直接打开不会乱码。
+    """
+    RUN_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    row = [time.strftime("%Y-%m-%d", time.localtime(start)),
+           time.strftime("%H:%M:%S", time.localtime(start)),
+           time.strftime("%H:%M:%S", time.localtime(end)),
+           f"{(end - start) / 60:.1f}",
+           accounts,
+           last_account or ""]
+    try:
+        if ROUND_CSV.exists():
+            with ROUND_CSV.open("a", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerow(row)
+        else:
+            with ROUND_CSV.open("w", newline="", encoding="utf-8-sig") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(ROUND_CSV_HEADER)
+                writer.writerow(row)
+        logger.info("本轮用时 %.1f 分钟，已记录到 %s",
+                    (end - start) / 60, ROUND_CSV)
+    except Exception:
+        logger.exception("写入轮次记录失败：%s", ROUND_CSV)
