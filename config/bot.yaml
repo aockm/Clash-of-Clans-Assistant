@@ -70,6 +70,7 @@ accounts:
     - TheBirdInCage
     - SwordQiGreatWall
     - DuskRedJoker
+    - DuskBlackJoker
   attacks_per_account: 4      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
   reward_taps: 5              # 切号加载页出现宝箱奖励时连续点击次数
   th_cache_hours: 168         # 大本营等级缓存有效期（7 天），过期后重新识别
@@ -90,7 +91,7 @@ schedule:                     # 定时启动：打完一轮后，等到下一个
 
 monitor:                      # 每日监控截图：过了 hour 之后，每个账号当天截一次完整村庄并上传 R2
   enabled: true
-  hour: 6                    # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
+  hour: 16                    # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
   output_dir: screenshots/monitor   # 本地落盘目录（上传用的就是这张原图）
 
 logging:

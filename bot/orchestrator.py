@@ -395,7 +395,10 @@ class Orchestrator:
             self._capture_monitor(name)
 
     def _capture_monitor(self, name: str) -> None:
-        """给账号截一张完整村庄图并上传，每个账号每天只截一次。
+        """给账号截两张图并上传，每个账号每天只截一次。
+
+        1. main-village.png：主村庄画面（不打开建筑列表）
+        2. building.png    ：打开建筑列表后的画面
 
         不按“整点那一轮”判断：启动点本身有偏移（day_offset），上一轮跑超时还会
         整个跳过某个启动点。只要在 monitor.hour 之后的窗口内、且这个账号今天还
@@ -408,29 +411,53 @@ class Orchestrator:
         if store is not None and store.monitor_done(day, name):
             logger.debug("账号 %s 今天的监控截图已截过", name)
             return
-        cfg = self.config.monitor
+        self._save_monitor_shot(name, "main-village", self._grab_frame())
         frame = self.upgrader.open_building_list()
         if frame is None:
-            logger.warning("账号 %s 监控截图失败：建筑列表没打开", name)
-            return
-        try:
-            # 用设备原生截图取图：视频流偶发会有一块没刷新的旧画面，分辨率也更低
+            logger.warning("账号 %s 建筑列表没打开，跳过 building 截图", name)
+        else:
             try:
-                raw = np.array(self.ctx.adb.device.screenshot())
-                shot = cv2.cvtColor(raw, cv2.COLOR_RGB2BGR)
-            except Exception:
-                logger.warning("账号 %s 原生截图失败，退回视频帧", name)
-                shot = frame
-            output_dir = Path(cfg.output_dir) / name
-            output_dir.mkdir(parents=True, exist_ok=True)
-            shot_path = output_dir / "main-village.png"
-            cv2.imwrite(str(shot_path), shot)
-            logger.info("账号 %s 监控截图已保存：%s", name, shot_path)
-            self.uploader.upload(shot_path, f"{name}/main-village.png")
-            if store is not None:
-                store.mark_monitor_done(day, name)
-        finally:
-            self.upgrader.close_building_list()
+                self._save_monitor_shot(name, "building", frame)
+            finally:
+                self.upgrader.close_building_list()
+        if store is not None:
+            store.mark_monitor_done(day, name)
+
+    def _save_monitor_shot(self, name: str, filename: str, frame) -> None:
+        """截一张原生分辨率图、打时间戳，存本地并上传到 {账号}/{文件名}.png。"""
+        if frame is None:
+            logger.warning("账号 %s 的 %s 截图失败：没有画面", name, filename)
+            return
+        # 用设备原生截图取图：视频流偶发会有一块没刷新的旧画面，分辨率也更低
+        try:
+            raw = np.array(self.ctx.adb.device.screenshot())
+            shot = cv2.cvtColor(raw, cv2.COLOR_RGB2BGR)
+        except Exception:
+            logger.warning("账号 %s 原生截图失败，退回视频帧", name)
+            shot = frame
+        self._stamp_time(shot)
+        output_dir = Path(self.config.monitor.output_dir) / name
+        output_dir.mkdir(parents=True, exist_ok=True)
+        shot_path = output_dir / f"{filename}.png"
+        cv2.imwrite(str(shot_path), shot)
+        logger.info("账号 %s 监控截图已保存：%s", name, shot_path)
+        self.uploader.upload(shot_path, f"{name}/{filename}.png")
+
+    @staticmethod
+    def _stamp_time(img: np.ndarray) -> None:
+        """在截图底部打上截图时间（配黑底，压在草地/建筑上也看得清）。
+
+        放画面偏左中位置：左下角是“战斗”按钮、右下角是建筑列表，都会挡住文字。
+        """
+        text = time.strftime("%Y-%m-%d %H:%M:%S")
+        font, scale, thick = cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2
+        (w, h), base = cv2.getTextSize(text, font, scale, thick)
+        x = int(img.shape[1] * 0.35) - w // 2
+        y = img.shape[0] - 24
+        cv2.rectangle(img, (x - 12, y - h - 10), (x + w + 12, y + base + 4),
+                      (0, 0, 0), -1)
+        cv2.putText(img, text, (x, y), font, scale, (255, 255, 255), thick,
+                    cv2.LINE_AA)
 
     def _upgrade_sweep(self, seconds: float = 180.0) -> None:
         """资源已满时的收尾：跑升级流程，直到没得升/没空闲工人或超时。"""
