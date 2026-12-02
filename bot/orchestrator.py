@@ -82,6 +82,7 @@ class Orchestrator:
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
     LOADING_TIMEOUT = 300.0       # 加载卡住超过该时长（秒）就重启游戏
+    MONITOR_WINDOW_HOURS = 6      # 监控截图窗口：monitor.hour 起往后这么久内补截都算当天的
 
     def __init__(self, config: Config) -> None:
         level = logging.DEBUG if config.debug else config.log_level
@@ -130,7 +131,6 @@ class Orchestrator:
         self.reward = RewardCollector(self.ctx)
         self.switcher = AccountSwitcher(self.ctx, self._grab_frame, self.reward)
         self.uploader = R2Uploader(config.r2)
-        self._round_started_at = time.time()   # 本轮启动时刻（判断是不是早上那一轮）
 
         # 奖励优先：宝箱/胜利之星弹窗可能盖在任何画面上，先收掉再做别的
         self.upgrader = Upgrader(self.ctx)
@@ -177,14 +177,14 @@ class Orchestrator:
         跑到启动点时如果还在跑，就让当前轮跑完，不中途重启。
         """
         while True:
-            self._round_started_at = time.time()
             self.ctx.adb.wake()
             if self._ensure_game_running():
-                self._run_accounts()
+                last = self._run_accounts()
                 self._maintain_finished_accounts()
             else:
                 logger.error("多次尝试仍无法启动游戏，本轮跳过")
-            self._release_device()
+                last = None
+            self._release_device(last)
             if not self.config.schedule.enabled:
                 return
             self._wait_next_round()
@@ -225,8 +225,9 @@ class Orchestrator:
             self._process_account(name, (0, 0), upgrade_only=True)
         self._release_device()
 
-    def _release_device(self) -> None:
-        """本轮收工：退出游戏并锁屏，等下一个启动点再唤醒重开。"""
+    def _release_device(self, current: str | None = None) -> None:
+        """本轮收工：先补截当天还没截的监控图，再退出游戏并锁屏。"""
+        self._capture_monitor_pending(current)
         pkg = self.config.device.game_package
         logger.info("本轮结束，退出游戏并锁屏")
         try:
@@ -256,9 +257,31 @@ class Orchestrator:
         return False
 
     def _wait_game_ready(self, timeout: float) -> bool:
-        """等待画面落到某个可识别状态；顺带关掉“欢迎回来”弹窗。"""
+        """等待画面落到某个可识别状态；顺带关掉“欢迎回来”弹窗。
+
+        系统弹窗（如 ColorOS 的系统更新提示）会把游戏画面盖住：截图仍是游戏，
+        但点击全被吞掉。所以前台包名不是游戏时先按返回键关掉它。
+        """
+        pkg = self.config.device.game_package
         deadline = time.time() + timeout
         while time.time() < deadline:
+            current = self.ctx.adb.current_package()
+            if current is not None and current != pkg:
+                logger.warning("前台不是游戏（%s），尝试关掉系统弹窗", current)
+                frame = self._grab_frame()
+                m = (self.ctx.matcher.match(frame, "ota_later_btn", threshold=0.85)
+                     if frame is not None else None)
+                if m:
+                    logger.info("点击系统更新弹窗的“稍后提醒”")
+                    self.ctx.actions.tap(*m.center)
+                    time.sleep(1.5)
+                    continue
+                self.ctx.adb.key_back()
+                time.sleep(1.5)
+                if self.ctx.adb.current_package() != pkg:
+                    self.ctx.adb.launch_app(pkg)
+                    time.sleep(3.0)
+                continue
             frame = self._grab_frame()
             if frame is None:
                 time.sleep(1.0)
@@ -277,11 +300,13 @@ class Orchestrator:
             time.sleep(1.0)
         return False
 
-    def _run_accounts(self) -> None:
+    def _run_accounts(self) -> str | None:
         """多账号轮换：每个号都切过去读一次真实状态，再决定是否进攻。
 
         不再根据 Redis 里的历史状态提前跳过账号——那会导致资源状态长期不更新；
         每次都切换一次，靠 _loot_full/_record_account_state 用实时画面刷新数据。
+
+        返回最后停在哪个账号上（本轮收工截图时不用再切一次）。
         """
         accounts = self.config.accounts
         names: list[str | None] = [None]
@@ -290,6 +315,7 @@ class Orchestrator:
 
         for name in names:
             self._process_account(name, self._session_attacks())
+        return next((n for n in reversed(names) if n), None)
 
     def _process_account(self, name: str | None, attacks: tuple[int, int],
                          upgrade_only: bool = False) -> None:
@@ -330,23 +356,59 @@ class Orchestrator:
             # 空闲期进来是因为有工人空出来了，同样直接升级
             self._upgrade_sweep()
 
-        if name:
-            self._capture_monitor(name)   # 早上那一轮：截建筑列表存档并上传
-
         if name and self.ctx.store is not None:
             self._record_account_state(name)
 
-    def _capture_monitor(self, name: str) -> None:
-        """早上那一轮跑完后，给每个账号截一张完整村庄图并上传。
+    def _in_monitor_window(self) -> bool:
+        """是否到了当天的监控截图时间（monitor.hour 起，往后 MONITOR_WINDOW_HOURS 小时）。"""
+        now = time.localtime()
+        minutes = now.tm_hour * 60 + now.tm_min
+        start = self.config.monitor.hour * 60
+        return start <= minutes < start + self.MONITOR_WINDOW_HOURS * 60
 
-        截图时先把建筑列表打开（方便看各建筑状态），截的是整屏原图，
-        文件路径为 {账号}/main-village.png。
+    def _capture_monitor_pending(self, current: str | None = None) -> None:
+        """本轮收工前，把今天还没截过的账号逐个截一张完整村庄图。
+
+        刚跑完的账号（current）还在前台，直接截；其它账号切过去再截。
         """
         cfg = self.config.monitor
-        if not cfg.enabled:
+        accounts = self.config.accounts
+        if not cfg.enabled or not accounts.enabled or not accounts.names:
             return
-        if time.localtime(self._round_started_at).tm_hour != cfg.hour:
+        if not self._in_monitor_window():
             return
+        store = self.ctx.store
+        day = time.strftime("%Y-%m-%d")
+        pending = [n for n in accounts.names
+                   if store is None or not store.monitor_done(day, n)]
+        if not pending:
+            logger.debug("今天的监控截图都截过了")
+            return
+        logger.info("本轮结束前补截监控图：%s", "、".join(pending))
+        for name in pending:
+            if name != current:
+                if not self.switcher.switch_to(name):
+                    logger.warning("切换到账号 %s 失败，跳过监控截图", name)
+                    continue
+                self.ctx.account_name = name
+                self.ctx.flags.clear()
+            self._capture_monitor(name)
+
+    def _capture_monitor(self, name: str) -> None:
+        """给账号截一张完整村庄图并上传，每个账号每天只截一次。
+
+        不按“整点那一轮”判断：启动点本身有偏移（day_offset），上一轮跑超时还会
+        整个跳过某个启动点。只要在 monitor.hour 之后的窗口内、且这个账号今天还
+        没截过，就在本轮收工前补截。
+        """
+        if not self.config.monitor.enabled or not self._in_monitor_window():
+            return
+        day = time.strftime("%Y-%m-%d")
+        store = self.ctx.store
+        if store is not None and store.monitor_done(day, name):
+            logger.debug("账号 %s 今天的监控截图已截过", name)
+            return
+        cfg = self.config.monitor
         frame = self.upgrader.open_building_list()
         if frame is None:
             logger.warning("账号 %s 监控截图失败：建筑列表没打开", name)
@@ -365,6 +427,8 @@ class Orchestrator:
             cv2.imwrite(str(shot_path), shot)
             logger.info("账号 %s 监控截图已保存：%s", name, shot_path)
             self.uploader.upload(shot_path, f"{name}/main-village.png")
+            if store is not None:
+                store.mark_monitor_done(day, name)
         finally:
             self.upgrader.close_building_list()
 

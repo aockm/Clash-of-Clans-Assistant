@@ -71,8 +71,10 @@ class AccountSwitcher:
     NAME_X0, NAME_X1 = 720, 1064
     NAME_DY0, NAME_DY1 = -30, 12
     # 等级文字“N级大本营”的位置（相对灰色徽标中心，视频坐标）
+    # 行高会因聊天/好友图标而略有差异，多准备几组偏移依次试
     TH_X0, TH_X1 = 736, 876
     TH_DY0, TH_DY1 = 40, 76
+    TH_OFFSETS = ((44, 80), (34, 70), (52, 88))
 
     def __init__(self, ctx, frame_getter: Callable[[], np.ndarray | None],
                  reward) -> None:
@@ -93,13 +95,13 @@ class AccountSwitcher:
                 logger.info("未找到账号 %s，重启游戏后重试（%d/2）", name, attempt)
                 self._restart_game()
 
+            self._ensure_foreground()
             if not self._ensure_village(15):
                 logger.warning("当前不在主村庄，无法切换账号")
                 return None
 
             logger.info("切换账号：%s", name)
-            self.ctx.actions.tap(*self.TH_ICON)
-            if not self._wait_state(GameState.SETTINGS, 8):
+            if not self._open_settings():
                 logger.warning("未打开设置页")
                 return None
 
@@ -124,6 +126,7 @@ class AccountSwitcher:
                 time.sleep(0.8)
                 target = self._pick(self._read_accounts(), name) or target
 
+            target["th"] = self._target_th(target)
             self.ctx.actions.tap(self.ROW_TAP_X, target["y"])
             if self._wait_village(120, target["y"]):
                 logger.info("已切换到账号 %s（大本营 %s 级）", name, target["th"])
@@ -131,6 +134,79 @@ class AccountSwitcher:
             logger.warning("切换账号 %s 后未回到主村庄", name)
             return None
         return None
+
+    def _target_th(self, row: dict) -> int | None:
+        """读目标账号的大本营等级：以画面为准，识别失败才用缓存兜底。
+
+        账号会升级，缓存里的旧值（TTL 7 天）会让战利品门槛偏低，
+        所以每次切号都重新认一次，缓存只在 OCR 失败时兜底。
+        """
+        frame = self._grab()
+        th = self._identify_th(frame, row["y"]) if frame is not None else None
+        if th:
+            self._cache.put(row["name"], th)
+            self._cache.save()
+            logger.info("识别大本营等级：%s = %d 级", row["name"], th)
+            return th
+        th = self._cache.get(row["name"])
+        if th:
+            logger.warning("大本营等级识别失败，用缓存兜底：%s = %d 级",
+                           row["name"], th)
+        return th
+
+    def _open_settings(self) -> bool:
+        """点大本营图标打开设置页。
+
+        系统弹窗（如 ColorOS 的“系统更新已准备就绪”）会抢走焦点，游戏画面照常
+        可见但所有点击都被吞掉，表现就是“未打开设置页”。所以点之前先确认游戏
+        在前台，点完没反应就再试一次。
+        """
+        for attempt in range(2):
+            self._ensure_foreground()
+            self.ctx.actions.tap(*self.TH_ICON)
+            if self._wait_state(GameState.SETTINGS, 8):
+                return True
+            if attempt == 0:
+                logger.warning("点击大本营图标未打开设置页，重试")
+        return False
+
+    def _ensure_foreground(self) -> None:
+        """前台不是游戏就关掉压在上面的系统弹窗，必要时把游戏拉回前台。
+
+        典型是 ColorOS 的“系统更新已准备就绪”弹窗：游戏画面还在（截图照常可读），
+        但所有点击都被它吞掉。这个弹窗的“稍后提醒”按钮有模板，优先点它；
+        其它系统弹窗先试返回键，还不行就重新拉起游戏。
+        """
+        pkg = self.ctx.config.device.game_package
+        current = self.ctx.adb.current_package()
+        if current is None or current == pkg:
+            return
+        logger.warning("前台不是游戏（%s），尝试关掉系统弹窗", current)
+        if self._dismiss_dialog():
+            time.sleep(1.5)
+            if self.ctx.adb.current_package() == pkg:
+                logger.info("系统弹窗已关闭，游戏回到前台")
+                return
+        self.ctx.adb.key_back()
+        time.sleep(1.0)
+        if self.ctx.adb.current_package() == pkg:
+            return
+        logger.warning("返回键无效，重新拉起游戏")
+        self.ctx.adb.launch_app(pkg)
+        time.sleep(3.0)
+        self._ensure_village(20)
+
+    def _dismiss_dialog(self) -> bool:
+        """点掉已知系统弹窗的“稍后提醒”按钮。"""
+        frame = self._grab()
+        if frame is None:
+            return False
+        m = self.ctx.matcher.match(frame, "ota_later_btn", threshold=0.85)
+        if not m:
+            return False
+        logger.info("点击系统更新弹窗的“稍后提醒”")
+        self.ctx.actions.tap(*m.center)
+        return True
 
     def _restart_game(self) -> None:
         """强杀并重新拉起游戏，等它回到主村庄。"""
@@ -214,27 +290,26 @@ class AccountSwitcher:
             if not name:
                 continue
             key = self._best(self._names, name) or name
-            th = self._cache.get(key)
-            if th is None:
-                th = self._read_th(frame, bc)
-                if th:
-                    self._cache.put(key, th)
-                    logger.info("识别大本营等级：%s = %d 级", key, th)
-            rows.append({"name": key, "th": th, "y": bc})
-        self._cache.save()
-        logger.info("切换ID页账号：%s", [(r["name"], r["th"]) for r in rows])
+            rows.append({"name": key, "y": bc})
+        logger.info("切换ID页账号：%s", [r["name"] for r in rows])
         return rows
 
-    def _read_th(self, frame: np.ndarray, bc: int) -> int | None:
-        """识别“N级大本营”的等级；有中文包时整段识别，否则退回数字 OCR。"""
-        roi = (self.TH_X0, bc + self.TH_DY0,
-               self.TH_X1 - self.TH_X0, self.TH_DY1 - self.TH_DY0)
+    def _identify_th(self, frame: np.ndarray, bc: int) -> int | None:
+        """识别某一行“N级大本营”的等级，识别不出来才用缓存兜底。
+
+        等级文字相对灰色徽标的偏移在不同行会差 10 像素左右（聊天/好友图标会把
+        行高撑开），所以按几组偏移依次试，取第一个能读出数字的结果。
+        """
         if "chi_sim" in getattr(self.ctx.ocr, "languages", set()):
-            text = self.ctx.ocr.read_text(frame, roi, lang="chi_sim+eng",
-                                          scale=3, psm=7)
-            m = re.search(r"\d+", text)
-            if m:
-                return int(m.group())
+            for dy0, dy1 in self.TH_OFFSETS:
+                text = self.ctx.ocr.read_text(
+                    frame, (self.TH_X0, bc + dy0,
+                            self.TH_X1 - self.TH_X0, dy1 - dy0),
+                    lang="chi_sim+eng", scale=3, psm=7)
+                m = re.search(r"\d+", text)
+                if m:
+                    return int(m.group())
+            return None
         return self.ctx.ocr.read_number(
             frame, (self.TH_X0, bc + self.TH_DY0, 40,
                     self.TH_DY1 - self.TH_DY0))

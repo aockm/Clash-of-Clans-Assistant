@@ -36,6 +36,7 @@ SUGGESTED_NAMES = [
     "clan_war_attack_btn",
     "clan_war_confirm_btn",
     "clan_war_result_map_btn",
+    "ota_later_btn",
     "clan_war_back_btn",
 ]
 

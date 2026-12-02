@@ -22,6 +22,7 @@ class AccountStore:
         self._prefix = cfg.prefix
         self._redis = None
         self._mem: dict[str, dict[str, str]] = {}
+        self._monitor_mem: set[tuple[str, str]] = set()
         if not cfg.enabled:
             logger.info("Redis 已禁用，账号状态仅保存在内存")
             return
@@ -112,3 +113,24 @@ class AccountStore:
         if finished:
             return False, "有建筑已完成，可升级"
         return True, "资源已满且无可升级建筑，等待建筑完成"
+
+    def monitor_done(self, day: str, name: str) -> bool:
+        """该账号当天的监控截图是否已经截过。"""
+        try:
+            if self._redis:
+                return bool(self._redis.sismember(
+                    f"{self._prefix}:monitor:{day}", name))
+        except Exception:
+            logger.exception("读取监控截图记录失败：%s", name)
+        return (day, name) in self._monitor_mem
+
+    def mark_monitor_done(self, day: str, name: str) -> None:
+        self._monitor_mem.add((day, name))
+        if not self._redis:
+            return
+        key = f"{self._prefix}:monitor:{day}"
+        try:
+            self._redis.sadd(key, name)
+            self._redis.expire(key, 7 * 86400)   # 记录留一周，够了
+        except Exception:
+            logger.exception("写入监控截图记录失败：%s", name)
