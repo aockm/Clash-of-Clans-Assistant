@@ -29,6 +29,7 @@ class GameState(enum.Enum):
     CLAN_WAR_TARGET = "clan_war_target"   # 敌方目标信息面板（有“进攻”）
     CLAN_WAR_CONFIRM = "clan_war_confirm" # 确认进攻弹窗（有确认“进攻”）
     CLAN_WAR_RESULT = "clan_war_result"   # 部落战战斗结算页（按钮是“战争地图”）
+    CLAN_WAR_LEAGUE = "clan_war_league"   # 部落联赛总览页（有“战争地图”入口，进入后即部落战地图）
     POPUP = "popup"                  # 各类弹窗（最高打断优先级）
 
 

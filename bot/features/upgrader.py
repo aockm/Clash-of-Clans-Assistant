@@ -30,6 +30,15 @@ class Upgrader(Feature):
                   ("currency_elixir", "elixir"),
                   ("currency_gem", "gem"))
     ICON_ROI = (1180, 60, 64, 490)     # 列表货币图标列（视频坐标 x, y, w, h）
+    # 列表行里的建筑名：位置相对该行货币图标中心（x, dy, w, h，视频坐标）。
+    # 名称是小字号中文，用多组参数 OCR 投票识别“储/圣水”，
+    # 据此把储金罐、圣水瓶排到最前优先升
+    NAME_BAND = (955, -27, 112, 19)
+    STORAGE_GOLD_KW = "储"             # 储金罐
+    STORAGE_ELIXIR_KW = "圣水"         # 圣水瓶
+    STORAGE_ELIXIR_EXCLUDE = "集"      # “圣水收集器”不是仓库，排除
+    STORAGE_VOTES = 2                  # 关键词至少命中几个识别变体才算数
+    STORAGE_TOLERANCE = 20             # 名称行与货币图标行的 y 容差（视频像素）
     ARMY_ICON_ROI = (1060, 40, 220, 500)  # 军队升级页的货币图标列更靠左
     CLOCK_ICON = "upgrade_clock_icon"  # 仅在“升级中”的行上出现（可升级行是普通时钟）
     CLOCK_ROI = (1180, 24, 100, 530)   # 秒表图标列
@@ -107,15 +116,18 @@ class Upgrader(Feature):
             return self._handle_confirm(frame)
         return False
 
-    def refresh_building_state(self, timeout: float = 15.0) -> bool:
+    def refresh_building_state(self, timeout: float = 15.0
+                               ) -> tuple[int, int] | None:
         """切号后立刻打开建造列表，把在建建筑与工人数写进账号状态。
 
         主循环在资源已满时会直接返回，升级流程根本不会跑，
         所以必须在这里主动读一次，保证每轮每个账号的 Redis 数据都被刷新。
+
+        返回底部队列“建筑工人 x/y”的（剩余, 总数），读不到返回 None。
         """
         name = getattr(self.ctx, "account_name", None)
         if not name or self.ctx.store is None:
-            return False
+            return None
 
         # 状态分类需要连续多帧确认，这里多试几次再判定是否在主村庄
         frame, button, state = None, None, None
@@ -130,14 +142,14 @@ class Upgrader(Feature):
                         break
             time.sleep(0.3)
         if frame is None:
-            return False
+            return None
         if state != GameState.MAIN_VILLAGE:
             logger.info("账号 %s 不在主村庄（%s），跳过建造列表刷新",
                         name, getattr(state, "name", "-"))
-            return False
+            return None
         if not button:
             logger.info("账号 %s 未找到建造按钮，跳过建造列表刷新", name)
-            return False
+            return None
 
         # 上一轮可能停在新建建筑的放置模式，先取消，否则后面点“建造”会点不动
         box = self._placement_cancel_btn(frame)
@@ -152,7 +164,7 @@ class Upgrader(Feature):
         self.ctx.actions.tap(*button.center)
         if not self._wait_state(GameState.BUILDER_MENU, timeout):
             logger.warning("账号 %s 点击建造后未出现列表", name)
-            return False
+            return None
         time.sleep(0.6)          # 等列表滚动/淡入稳定再读秒表
         frame = self.ctx.frames.get_latest()
 
@@ -166,7 +178,7 @@ class Upgrader(Feature):
 
         if self._close_menu_now():
             logger.info("账号 %s 建造列表已关闭", name)
-        return True
+        return workers
 
     def open_building_list(self, timeout: float = 8.0) -> np.ndarray | None:
         """在主村庄打开建造列表，返回列表打开后的画面（打不开返回 None）。
@@ -236,13 +248,14 @@ class Upgrader(Feature):
         for key in ("upgrade_done", "upgrade_await_at",
                     "upgrade_close_at", "upgrade_wall_at",
                     "upgrade_wall_confirm", "upgrade_wall_count",
-                    "upgrade_wall_seen_at",
+                    "upgrade_wall_seen_at", "upgrade_wall_row_y",
                     "upgrade_buildings_read", "upgrade_menu_seen_at",
-                    "upgrade_army_checked"):
+                    "upgrade_storage_ys", "upgrade_army_checked"):
             flags.pop(key, None)
 
         # 工人全忙时建筑升不了，但城墙不占工人，还得回去扫列表找城墙，所以冷却短一些
         nobusy_cooldown = (30 if flags.get("upgrade_wall_only")
+                           or flags.get("upgrade_wall_dump")
                            else cfg.nobuilder_cooldown)
         if now - flags.get("upgrade_nobusy_at", 0.0) < nobusy_cooldown:
             return False
@@ -267,12 +280,17 @@ class Upgrader(Feature):
         flags.pop("upgrade_menu_retry", None)
 
         if not flags.get("upgrade_buildings_read"):
+            # 先等列表动画稳定、把仓库行认出来再点，否则第一行会抢在排序之前被点掉
             seen = flags.get("upgrade_menu_seen_at")
             if not seen:
                 flags["upgrade_menu_seen_at"] = now
-            elif now - seen >= 0.5:      # 等列表动画稳定
-                flags["upgrade_buildings_read"] = True
-                self._read_buildings(frame, getattr(self.ctx, "account_name", None))
+                return True
+            if now - seen < 0.5:
+                return True
+            flags["upgrade_buildings_read"] = True
+            self._read_buildings(frame, getattr(self.ctx, "account_name", None))
+            # 仓库优先：整轮只识别一次（OCR 较慢），记下行位置供后面排序
+            flags["upgrade_storage_ys"] = self._locate_storages(frame)
 
         if disabled or flags.get("upgrade_done"):
             # 升级真的开始了，列表会重排，之前记的行号作废
@@ -305,9 +323,21 @@ class Upgrader(Feature):
             flags["upgrade_last_try"] = now - cfg.cooldown + 2.0
             return True
 
-        for y, kind in self._find_rows(frame):
-            if kind == "gem":
-                continue
+        candidates = [(y, k) for y, k in self._find_rows(frame) if k != "gem"]
+        if flags.get("upgrade_wall_dump"):
+            # 城墙清资源：只认已经确认过的那一行城墙，别的建筑一律不碰
+            wall_y = flags.get("upgrade_wall_row_y")
+            if wall_y is not None:
+                candidates = [(y, k) for y, k in candidates
+                              if abs(y - wall_y) <= 10]
+            if not candidates:
+                flags["upgrade_wall_dump_done"] = True
+                logger.info("城墙清资源：列表里找不到城墙行了，收工")
+                return self._close_menu(frame, now)
+        else:
+            candidates = self._storage_first(candidates, flags)
+
+        for y, kind in candidates:
             tried = flags.setdefault("upgrade_tried", [])
             if any(abs(y - t) <= 8 for t in tried):
                 continue
@@ -319,12 +349,59 @@ class Upgrader(Feature):
             self.ctx.actions.tap(cfg.row_x, y)
             return True
 
+        if flags.get("upgrade_wall_dump"):
+            flags["upgrade_wall_dump_done"] = True
+            logger.info("城墙清资源：本轮没有可升的城墙了，收工")
+            return self._close_menu(frame, now)
+
         # 建筑这边没得做，接着看“军队升级”页（法术/兵种，不吃建筑工人）
         if self._try_army_upgrade():
             return True
 
         flags["upgrade_exhausted"] = True
         return self._close_menu(frame, now)
+
+    def _locate_storages(self, frame: np.ndarray) -> list[int]:
+        """找出列表里储金罐/圣水瓶所在行的货币图标 y（视频坐标）。
+
+        名称是小字号中文，单次识别常错字，这里用多组参数各认一次再投票：
+        出现“储”算储金罐；“圣水”且不含“集”才算圣水瓶（排除圣水收集器）。
+        """
+        rows = [y for y, kind in self._find_rows(frame) if kind != "gem"]
+        if not rows:
+            return []
+        shot, sx, sy = self._native_shot(frame)
+        bx, bdy, bw, bh = self.NAME_BAND
+        found: list[int] = []
+        for y in rows:
+            band = (int(bx * sx), int((y + bdy) * sy),
+                    int(bw * sx), int(bh * sy))
+            texts = self.ctx.ocr.read_text_votes(shot, band)
+            gold = sum(1 for t in texts if self.STORAGE_GOLD_KW in t)
+            elixir = sum(1 for t in texts
+                         if self.STORAGE_ELIXIR_KW in t
+                         and self.STORAGE_ELIXIR_EXCLUDE not in t)
+            if gold >= self.STORAGE_VOTES and gold >= elixir:
+                found.append(y)
+                logger.info("列表行 y=%d 是储金罐，优先升级", y)
+            elif elixir >= self.STORAGE_VOTES:
+                found.append(y)
+                logger.info("列表行 y=%d 是圣水瓶，优先升级", y)
+        return found
+
+    def _storage_first(self, rows: list[tuple[int, str]],
+                       flags: dict) -> list[tuple[int, str]]:
+        """把储金罐/圣水瓶的行排到最前，其余保持列表原有顺序。"""
+        if not self.ctx.config.upgrade.storage_first:
+            return rows
+        storage = flags.get("upgrade_storage_ys") or []
+        if not storage:
+            return rows
+
+        def is_storage(y: int) -> bool:
+            return any(abs(y - s) <= self.STORAGE_TOLERANCE for s in storage)
+
+        return sorted(rows, key=lambda r: (not is_storage(r[0]), r[0]))
 
     def _is_wall_panel(self, frame: np.ndarray) -> bool:
         """城墙卡片底部有“升级更多”按钮，这个按钮只在城墙面板里出现。"""
@@ -379,6 +456,7 @@ class Upgrader(Feature):
         for name, center, ok in states:
             if not ok:
                 continue
+            flags["upgrade_wall_row_y"] = flags.get("upgrade_await_last_y")
             flags["upgrade_wall_at"] = now
             flags["upgrade_wall_confirm"] = True
             flags.pop("upgrade_await_at", None)
@@ -391,6 +469,10 @@ class Upgrader(Feature):
             return True
 
         self._give_up_row(flags, "城墙金币/圣水都不够")
+        if flags.get("upgrade_wall_dump"):
+            # 金币、圣水都升不动了，说明资源已经花光，清资源流程到此为止
+            flags["upgrade_wall_dump_done"] = True
+            logger.info("城墙：金币和圣水都升不动了，资源已花完")
         return self._close_wall(frame)
 
     def _handle_wall_aftermath(self, frame: np.ndarray, wall_at: float) -> bool:
@@ -468,6 +550,11 @@ class Upgrader(Feature):
                     flags["upgrade_close_at"] = now
                     self.ctx.actions.tap(*x.center)
             return True
+
+        if flags.get("upgrade_wall_dump") and flags.get("upgrade_await_at"):
+            # 城墙清资源模式：只升城墙（不占工人），别的建筑一律收起换下一行
+            self._give_up_row(flags, "城墙清资源模式，跳过该建筑")
+            return self._close_panel(frame, now, "城墙清资源模式")
 
         if flags.get("upgrade_panel_giveup"):
             return self._close_panel(frame, now, "该行升不了")

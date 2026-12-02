@@ -18,6 +18,7 @@ from bot.device.touch_injector import ScrcpyTouch
 from bot.features.attacker import Attacker
 from bot.features.account_switcher import AccountSwitcher
 from bot.features.clan_war import ClanWar
+from bot.features.clan_war_league import ClanWarLeague
 from bot.features.deployer import Deployer
 from bot.features.finisher import Finisher
 from bot.features.reward import RewardCollector
@@ -135,8 +136,9 @@ class Orchestrator:
         # 奖励优先：宝箱/胜利之星弹窗可能盖在任何画面上，先收掉再做别的
         self.upgrader = Upgrader(self.ctx)
         self.clan_war = ClanWar(self.ctx)
-        # 部落战在升级/常规进攻之前：开启时从主村庄优先走部落战流程
-        self.features = [self.reward, self.clan_war, self.upgrader,
+        self.league = ClanWarLeague(self.ctx)
+        # 部落联赛/部落战在升级/常规进攻之前：开启时从主村庄优先走战争流程
+        self.features = [self.reward, self.league, self.clan_war, self.upgrader,
                          Attacker(self.ctx), Deployer(self.ctx),
                          Finisher(self.ctx)]
 
@@ -339,7 +341,9 @@ class Orchestrator:
             self.ctx.flags.clear()
             # 每次切号后都主动读一次在建建筑：资源已满时主循环会提前返回，
             # 不在这里读就会一直沿用上一轮的陈旧数据
-            self.upgrader.refresh_building_state()
+            workers = self.upgrader.refresh_building_state()
+            # 资源满了又闲着工人：先把资源砸进城墙，别让这个号干等
+            self._dump_walls_if_needed(name, workers)
 
         self.session = SessionControl((0, 0) if upgrade_only else attacks)
         self.ctx.session = self.session
@@ -358,6 +362,44 @@ class Orchestrator:
 
         if name and self.ctx.store is not None:
             self._record_account_state(name)
+
+    def _dump_walls_if_needed(self, name: str,
+                              workers: tuple[int, int] | None) -> None:
+        """切号进来资源就满了、还有空闲工人：把资源砸进城墙，每个账号每天一次。
+
+        资源满了主循环会直接跳过进攻，不先花掉就只能干等；城墙不占工人、
+        随时可升，正好当“资源回收站”。只在资源满时做，避免正常运营乱升墙。
+        """
+        cfg = self.config.upgrade
+        store = self.ctx.store
+        if not (cfg.enabled and cfg.wall_dump_enabled):
+            return
+        day = time.strftime("%Y-%m-%d")
+        if store is not None and store.wall_done(day, name):
+            logger.debug("账号 %s 今天已经清过城墙资源了", name)
+            return
+        if not workers:
+            logger.info("账号 %s 工人数没读到，跳过城墙清资源", name)
+            return
+        if workers[0] <= 0:
+            logger.info("账号 %s 没有空闲工人（%d/%d），跳过城墙清资源",
+                        name, workers[0], workers[1])
+            return
+        frame = self._grab_frame()
+        if frame is None:
+            return
+        ratio = self.config.accounts.loot_full_ratio
+        if not self.loot_meter.is_full(frame, ratio):
+            return
+        gold, elixir = self.loot_meter.ratios(frame)
+        logger.info("账号 %s 资源已满（金币 %.0f%% / 圣水 %.0f%%）且有 %d 个空闲工人，"
+                    "开始升级城墙清资源", name, gold * 100, elixir * 100, workers[0])
+        self.ctx.flags["upgrade_wall_dump"] = True
+        self.ctx.flags.pop("upgrade_wall_dump_done", None)
+        self._upgrade_sweep(cfg.wall_dump_seconds, wall_dump=True)
+        self.ctx.flags.pop("upgrade_wall_dump", None)
+        if store is not None:
+            store.mark_wall_done(day, name)
 
     def _in_monitor_window(self) -> bool:
         """是否到了当天的监控截图时间（monitor.hour 起，往后 MONITOR_WINDOW_HOURS 小时）。"""
@@ -459,16 +501,26 @@ class Orchestrator:
         cv2.putText(img, text, (x, y), font, scale, (255, 255, 255), thick,
                     cv2.LINE_AA)
 
-    def _upgrade_sweep(self, seconds: float = 180.0) -> None:
-        """资源已满时的收尾：跑升级流程，直到没得升/没空闲工人或超时。"""
+    def _upgrade_sweep(self, seconds: float = 180.0,
+                       wall_dump: bool = False) -> None:
+        """跑升级流程，直到没得升/没空闲工人或超时。
+
+        wall_dump=True 时是城墙清资源模式：只升城墙，结束条件换成
+        “金币和圣水都不够升一段”（由 Upgrader 置 upgrade_wall_dump_done）。
+        """
         if not self.config.upgrade.enabled:
             return
-        logger.info("转入升级流程（最多 %.0f 秒）", seconds)
+        logger.info("转入%s流程（最多 %.0f 秒）",
+                    "城墙清资源" if wall_dump else "升级", seconds)
         deadline = time.time() + seconds
         last_state, stuck_since = None, 0.0
         while time.time() < deadline:
             flags = self.ctx.flags
-            if flags.get("upgrade_exhausted") or flags.get("upgrade_nobusy_at"):
+            if wall_dump:
+                if flags.get("upgrade_wall_dump_done"):
+                    logger.info("城墙清资源已收尾：金币和圣水都升不动了")
+                    return
+            elif flags.get("upgrade_exhausted") or flags.get("upgrade_nobusy_at"):
                 logger.info("升级已收尾：%s", "无可升级建筑"
                             if flags.get("upgrade_exhausted") else "没有空闲工人")
                 return
@@ -566,7 +618,8 @@ class Orchestrator:
         keys = ("attack_accepted", "deployed", "await_confirm", "needs_home",
                 "next_attempts", "battle_zoomed", "upgrade_done",
                 "upgrade_await_at", "upgrade_menu_at",
-                "clan_war_active", "clan_war_done", "clan_war_attacks")
+                "clan_war_active", "clan_war_done", "clan_war_attacks",
+                "league_active", "league_done")
         return "{" + ", ".join(f"{k}={self.ctx.flags.get(k)}" for k in keys
                                if self.ctx.flags.get(k)) + "}"
 
@@ -613,8 +666,10 @@ class Orchestrator:
                 self.ctx.flags["deployed"] = False
                 self.ctx.flags["await_confirm"] = False
                 self.ctx.flags["battle_history"] = []
-            # 部落战不受资源上限限制：金币/圣水满了也要照常进部落战出手
-            if not self.config.clan_war.enabled and self._loot_full(frame):
+            # 部落战/联赛不受资源上限限制：金币/圣水满了也要照常出手
+            if (not self.config.clan_war.enabled
+                    and not self.config.league.enabled
+                    and self._loot_full(frame)):
                 return
             # 本账号场次已打完：只等回村收尾，不再开新的一轮搜索
             if (self.session.should_stop()

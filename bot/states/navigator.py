@@ -26,6 +26,7 @@ class Navigator:
         GameState.CLAN_WAR_TARGET: [GameState.ARMY_SETUP, GameState.CLAN_WAR_ENEMY],
         GameState.CLAN_WAR_CONFIRM: [GameState.BATTLE, GameState.ARMY_SETUP],
         GameState.CLAN_WAR_RESULT: [GameState.CLAN_WAR_ENEMY, GameState.MAIN_VILLAGE],
+        GameState.CLAN_WAR_LEAGUE: [GameState.CLAN_WAR, GameState.MAIN_VILLAGE],
         GameState.POPUP: [GameState.MAIN_VILLAGE],
     }
 

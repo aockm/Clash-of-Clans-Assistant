@@ -23,6 +23,8 @@ class StateClassifier:
         (GameState.CLAN_WAR_CONFIRM, "clan_war_confirm_btn"),
         # 部落战结算页按钮是“战争地图”，不认出来会一直卡在结算页
         (GameState.CLAN_WAR_RESULT, "clan_war_result_map_btn"),
+        # 部落联赛总览页的“战争地图”入口：进入前要先经过这一页
+        (GameState.CLAN_WAR_LEAGUE, "league_war_map_btn"),
         (GameState.CLAN_WAR_TARGET, "clan_war_attack_btn"),
         (GameState.CLAN_WAR_ENEMY, "clan_war_go_self_btn"),
         (GameState.CLAN_WAR, "clan_war_go_enemy_btn"),
@@ -55,6 +57,7 @@ class StateClassifier:
         "upgrade_confirm_btn": 0.90,
         "clan_war_confirm_btn": 0.95,
         "clan_war_result_map_btn": 0.85,
+        "league_war_map_btn": 0.85,
         "clan_war_attack_btn": 0.90,
         "upgrade_dialog_close": 0.95,
         "battle_giveup_btn": 0.85,

@@ -23,6 +23,8 @@ class AccountStore:
         self._redis = None
         self._mem: dict[str, dict[str, str]] = {}
         self._monitor_mem: set[tuple[str, str]] = set()
+        self._league_mem: set[tuple[str, str]] = set()
+        self._wall_mem: set[tuple[str, str]] = set()
         if not cfg.enabled:
             logger.info("Redis 已禁用，账号状态仅保存在内存")
             return
@@ -134,3 +136,48 @@ class AccountStore:
             self._redis.expire(key, 7 * 86400)   # 记录留一周，够了
         except Exception:
             logger.exception("写入监控截图记录失败：%s", name)
+
+    def league_done(self, day: str, name: str) -> bool:
+        """该账号当天的部落联赛是否已经打过。"""
+        try:
+            if self._redis:
+                return bool(self._redis.sismember(
+                    f"{self._prefix}:league:{day}", name))
+        except Exception:
+            logger.exception("读取联赛记录失败：%s", name)
+        return (day, name) in self._league_mem
+
+    def mark_league_done(self, day: str, name: str) -> None:
+        """记录该账号当天已打过部落联赛。"""
+        self._league_mem.add((day, name))
+        if not self._redis:
+            return
+        key = f"{self._prefix}:league:{day}"
+        try:
+            self._redis.sadd(key, name)
+            # 联赛是每月一次的活动，留 40 天足够覆盖整月
+            self._redis.expire(key, 40 * 86400)
+        except Exception:
+            logger.exception("写入联赛记录失败：%s", name)
+
+    def wall_done(self, day: str, name: str) -> bool:
+        """该账号当天是否已经做过“资源满了砸城墙”的清资源流程。"""
+        try:
+            if self._redis:
+                return bool(self._redis.sismember(
+                    f"{self._prefix}:wall:{day}", name))
+        except Exception:
+            logger.exception("读取城墙清资源记录失败：%s", name)
+        return (day, name) in self._wall_mem
+
+    def mark_wall_done(self, day: str, name: str) -> None:
+        """记录该账号当天已做过城墙清资源（一天只做一次）。"""
+        self._wall_mem.add((day, name))
+        if not self._redis:
+            return
+        key = f"{self._prefix}:wall:{day}"
+        try:
+            self._redis.sadd(key, name)
+            self._redis.expire(key, 7 * 86400)   # 按天计，留一周足够
+        except Exception:
+            logger.exception("写入城墙清资源记录失败：%s", name)

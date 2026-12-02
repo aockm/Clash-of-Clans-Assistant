@@ -42,6 +42,17 @@ clan_war:
   map_swipe_bottom: 460
   back_interval: 1.0            # 返回主村庄时连续点返回键的间隔
 
+league:                        # 部落联赛（CWL）：每月一次，联赛期间每个账号每天打一场
+  enabled: false                # 联赛进行中才开启；开启后优先打联赛再回常规进攻
+  attacks_per_day: 1            # 每个账号每天最多打几场联赛（通常 1）
+  scroll_max: 8
+  map_prep_scrolls: 2
+  scroll_interval: 1.0
+  map_x: 640
+  map_swipe_top: 160
+  map_swipe_bottom: 460
+  back_interval: 1.0
+
 battle_end:
   sample_interval: 5          # 摧毁率/战利品采样间隔（秒）
   stable_samples: 3           # 连续多少次采样摧毁率不变视为稳定
@@ -56,6 +67,9 @@ upgrade:
   confirm_timeout: 2.5        # 点列表行后等待确认框的时限
   max_failures: 3             # 连续失败上限，达到后本会话不再升级
   nobuilder_cooldown: 600     # 工人全忙时暂停升级的时长（秒）
+  storage_first: true         # 建筑升级优先储金罐/圣水瓶，其余建筑排后面
+  wall_dump_enabled: true     # 切号进入时资源已满且有闲余工人：把资源砸进城墙，直到升不动
+  wall_dump_seconds: 240      # 城墙清资源流程最长跑多久（秒）
 
 accounts:
   enabled: true

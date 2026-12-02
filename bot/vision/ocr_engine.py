@@ -168,6 +168,39 @@ class OcrEngine:
         return pytesseract.image_to_string(
             gray, lang=lang, config=f"--psm {psm}").strip()
 
+    # 列表里的小字号中文：同一块文字用多组“缩放×阈值”各认一次再投票
+    TEXT_VARIANTS = ((4, 150), (4, 185), (6, 150), (6, 170),
+                     (6, 185), (6, 200), (8, 170), (8, 185))
+
+    def read_text_votes(self, frame: np.ndarray,
+                        roi: tuple[int, int, int, int],
+                        lang: str = "chi_sim") -> list[str]:
+        """同一块小字号文字用多组参数各识别一次，返回全部非空结果。
+
+        建筑名这类小字单一参数下经常错一两个字，调用方按关键词统计命中
+        次数（投票）比只看一次结果稳得多。
+        """
+        if lang == "chi_sim" and "chi_sim" not in self.languages:
+            return []
+        roi = self._clip(frame, roi)
+        if roi is None:
+            return []
+        x, y, w, h = roi
+        gray = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+        results: list[str] = []
+        for scale, thr in self.TEXT_VARIANTS:
+            big = cv2.resize(gray, None, fx=scale, fy=scale,
+                             interpolation=cv2.INTER_CUBIC)
+            # 名称是白字黑描边：取亮色像素后反相，给 tesseract 黑底白字
+            mask = (big > thr).astype(np.uint8) * 255
+            mask = cv2.copyMakeBorder(255 - mask, 30, 30, 30, 30,
+                                      cv2.BORDER_CONSTANT, value=255)
+            text = "".join(pytesseract.image_to_string(
+                mask, lang=lang, config="--psm 7").split())
+            if text:
+                results.append(text)
+        return results
+
     def read_ratio(self, frame: np.ndarray,
                    roi: tuple[int, int, int, int]) -> tuple[int, int] | None:
         """识别“剩余/总数”这类 x/y 小胶囊（工人数、可升级项数）。

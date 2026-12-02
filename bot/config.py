@@ -68,6 +68,9 @@ class UpgradeConfig:
     confirm_timeout: float = 2.5  # 点列表行后等待确认框的时限
     max_failures: int = 3        # 连续失败次数上限，达到后本次会话不再升级
     nobuilder_cooldown: float = 600.0  # 工人全忙时暂停升级的时长（秒）
+    storage_first: bool = True   # 建筑升级优先储金罐/圣水瓶（先把仓库容量顶上去）
+    wall_dump_enabled: bool = True  # 切号进来资源已满且有闲余工人：把资源砸进城墙
+    wall_dump_seconds: float = 240.0  # 城墙清资源流程的最长运行时间（秒）
 
 
 @dataclass
@@ -81,6 +84,25 @@ class ClanWarConfig:
     map_swipe_top: int = 160       # 滑动起点/终点 y
     map_swipe_bottom: int = 460
     back_interval: float = 1.0     # 返回主村庄时连续点返回键的间隔
+
+
+@dataclass
+class ClanWarLeagueConfig:
+    """部落联赛（CWL）：每月一次，联赛期间每个账号每天打一场。
+
+    攻打流程和部落战几乎一样（进图 → 去敌军 → 推荐目标 → 进攻 → 配兵 → 确认 → 下兵），
+    差别在入口多一个联赛总览页，且每天限打一场（用 Redis 按日期记录已打账号）。
+    """
+
+    enabled: bool = False
+    attacks_per_day: int = 1     # 每个账号每天最多打几场联赛
+    scroll_max: int = 8          # 找不到推荐目标时最多扫描步数（含回顶部）
+    map_prep_scrolls: int = 2    # 扫描前先把地图拖回顶部的次数
+    scroll_interval: float = 1.0 # 两次滑动的最小间隔（秒）
+    map_x: int = 640             # 战争地图滑动的 x（视频坐标）
+    map_swipe_top: int = 160
+    map_swipe_bottom: int = 460
+    back_interval: float = 1.0   # 返回主村庄时连续点返回键的间隔
 
 
 @dataclass
@@ -145,6 +167,7 @@ class Config:
     attack: AttackConfig = field(default_factory=AttackConfig)
     deploy: DeployConfig = field(default_factory=DeployConfig)
     clan_war: ClanWarConfig = field(default_factory=ClanWarConfig)
+    league: ClanWarLeagueConfig = field(default_factory=ClanWarLeagueConfig)
     battle_end: BattleEndConfig = field(default_factory=BattleEndConfig)
     upgrade: UpgradeConfig = field(default_factory=UpgradeConfig)
     accounts: AccountConfig = field(default_factory=AccountConfig)
@@ -183,6 +206,8 @@ def load_config(path: str | Path) -> Config:
         cfg.deploy = DeployConfig(**d)
     if c := raw.get("clan_war"):
         cfg.clan_war = ClanWarConfig(**c)
+    if l := raw.get("league"):
+        cfg.league = ClanWarLeagueConfig(**l)
     if b := raw.get("battle_end"):
         cfg.battle_end = BattleEndConfig(**b)
     if u := raw.get("upgrade"):
