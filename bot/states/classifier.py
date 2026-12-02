@@ -23,8 +23,8 @@ class StateClassifier:
         (GameState.CLAN_WAR_CONFIRM, "clan_war_confirm_btn"),
         # 部落战结算页按钮是“战争地图”，不认出来会一直卡在结算页
         (GameState.CLAN_WAR_RESULT, "clan_war_result_map_btn"),
-        # 部落联赛总览页的“战争地图”入口：进入前要先经过这一页
-        (GameState.CLAN_WAR_LEAGUE, "league_war_map_btn"),
+        # 部落联赛地图（敌我基地同图，无“去敌军”切换）：右下角“赛季信息”按钮做标识
+        (GameState.CLAN_WAR_LEAGUE, "league_season_btn"),
         (GameState.CLAN_WAR_TARGET, "clan_war_attack_btn"),
         (GameState.CLAN_WAR_ENEMY, "clan_war_go_self_btn"),
         (GameState.CLAN_WAR, "clan_war_go_enemy_btn"),
@@ -42,6 +42,9 @@ class StateClassifier:
         (GameState.ATTACK_MENU, "attack_menu_find_match_btn"),
         (GameState.SETTINGS, "settings_supercell_bar"),
         (GameState.SWITCH_ACCOUNT, "switch_account_title"),
+        # 联赛弹窗盖在主村庄上（挡住中间的进攻按钮），靠绿色“去查看”仍判成主村庄，
+        # 否则会落到 UNKNOWN 被兜底逻辑乱点
+        (GameState.MAIN_VILLAGE, "league_go_btn"),
         (GameState.MAIN_VILLAGE, "main_village_attack_btn"),
         # popup_close 是各面板通用的关闭 X，不具排他性，必须放最后
         # 真正的未知弹窗会落到 UNKNOWN，由 FallbackHandler 尝试关闭
@@ -57,7 +60,7 @@ class StateClassifier:
         "upgrade_confirm_btn": 0.90,
         "clan_war_confirm_btn": 0.95,
         "clan_war_result_map_btn": 0.85,
-        "league_war_map_btn": 0.85,
+        "league_season_btn": 0.85,
         "clan_war_attack_btn": 0.90,
         "upgrade_dialog_close": 0.95,
         "battle_giveup_btn": 0.85,

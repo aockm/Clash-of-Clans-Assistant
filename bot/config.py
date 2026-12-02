@@ -90,19 +90,19 @@ class ClanWarConfig:
 class ClanWarLeagueConfig:
     """部落联赛（CWL）：每月一次，联赛期间每个账号每天打一场。
 
-    攻打流程和部落战几乎一样（进图 → 去敌军 → 推荐目标 → 进攻 → 配兵 → 确认 → 下兵），
-    差别在入口多一个联赛总览页，且每天限打一场（用 Redis 按日期记录已打账号）。
+    实际流程：主村庄“部落”按钮 → 联赛弹窗“去查看” → 联赛战争地图
+    （敌我双方基地在同一张地图上，没有“我军/敌军”切换）。
+    顶部红字显示“准备日”时不能进攻，当天直接跳过。
     """
 
     enabled: bool = False
     attacks_per_day: int = 1     # 每个账号每天最多打几场联赛
-    scroll_max: int = 8          # 找不到推荐目标时最多扫描步数（含回顶部）
-    map_prep_scrolls: int = 2    # 扫描前先把地图拖回顶部的次数
+    scroll_max: int = 8          # 找不到可攻击基地时最多横向滚动几步
     scroll_interval: float = 1.0 # 两次滑动的最小间隔（秒）
-    map_x: int = 640             # 战争地图滑动的 x（视频坐标）
-    map_swipe_top: int = 160
-    map_swipe_bottom: int = 460
-    back_interval: float = 1.0   # 返回主村庄时连续点返回键的间隔
+    map_swipe_y: int = 300       # 横向拖动地图的手指 y（视频坐标）
+    map_swipe_from: int = 1150   # 手指起点 x
+    map_swipe_to: int = 350      # 手指终点 x
+    back_interval: float = 1.0   # 连续点“回营”的间隔
 
 
 @dataclass

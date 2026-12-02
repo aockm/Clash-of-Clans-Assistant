@@ -43,14 +43,13 @@ clan_war:
   back_interval: 1.0            # 返回主村庄时连续点返回键的间隔
 
 league:                        # 部落联赛（CWL）：每月一次，联赛期间每个账号每天打一场
-  enabled: false                # 联赛进行中才开启；开启后优先打联赛再回常规进攻
+  enabled: false                # 联赛进行中才开启；准备日会自动跳过，不占常规进攻
   attacks_per_day: 1            # 每个账号每天最多打几场联赛（通常 1）
-  scroll_max: 8
-  map_prep_scrolls: 2
+  scroll_max: 8                 # 找不到可攻击基地时最多横向滚动几步
   scroll_interval: 1.0
-  map_x: 640
-  map_swipe_top: 160
-  map_swipe_bottom: 460
+  map_swipe_y: 300              # 横向拖动地图的手指 y（视频坐标）
+  map_swipe_from: 1150          # 手指起点 x
+  map_swipe_to: 350             # 手指终点 x
   back_interval: 1.0
 
 battle_end:
