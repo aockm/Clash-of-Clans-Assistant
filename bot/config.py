@@ -97,11 +97,11 @@ class ClanWarLeagueConfig:
 
     enabled: bool = False
     attacks_per_day: int = 1     # 每个账号每天最多打几场联赛
-    scroll_max: int = 8          # 找不到可攻击基地时最多横向滚动几步
+    scroll_max: int = 8          # 上下扫描时最多滑几步
     scroll_interval: float = 1.0 # 两次滑动的最小间隔（秒）
-    map_swipe_y: int = 300       # 横向拖动地图的手指 y（视频坐标）
-    map_swipe_from: int = 1150   # 手指起点 x
-    map_swipe_to: int = 350      # 手指终点 x
+    map_x: int = 640             # 上下拖动地图的手指 x（视频坐标）
+    map_swipe_top: int = 160     # 手指终点 y（往上滑）
+    map_swipe_bottom: int = 460  # 手指起点 y
     back_interval: float = 1.0   # 连续点“回营”的间隔
 
 

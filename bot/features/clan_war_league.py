@@ -28,14 +28,17 @@ class ClanWarLeague(Feature):
     GO_BTN = "league_go_btn"                # 联赛弹窗里的绿色“去查看”
     SEASON_BTN = "league_season_btn"        # 联赛地图右下角“赛季信息”（地图标识）
     PREP_DAY = "league_prep_day"            # 顶部红字“准备日”：当天还不能进攻
-    RECOMMEND_BTN = "clan_war_recommend_target"  # 敌方基地上的推荐目标（复用部落战）
-    TARGET_ATTACK_BTN = "clan_war_attack_btn"    # 敌方信息里的“进攻”
+    ENEMY_BASES = ("league_enemy_base", "league_enemy_base2")  # 敌方基地两种外观
+    TARGET_ATTACK_BTN = "clan_war_attack_btn"    # 敌方信息卡片里的“进攻!”（复用部落战）
     ARMY_ATTACK_BTN = "army_setup_attack_btn"    # 配兵页“进攻”
     CONFIRM_ATTACK_BTN = "clan_war_confirm_btn"  # 确认进攻弹窗里的“进攻”
     BACK_BTN = "clan_war_back_btn"               # 左下角“回营”
     RESULT_MAP_BTN = "clan_war_result_map_btn"   # 结算页“战争地图”
+    # 扫不到敌方基地时的兜底点位：右列（敌方侧）常见基地位置（视频坐标）
+    FALLBACK_POINTS = ((760, 250), (900, 300), (780, 430))
 
     SWIPE_DURATION = 0.6
+    PICK_COOLDOWN = 1.2        # 两次点基地/进攻的最小间隔（秒）
     ARMY_TAP_COOLDOWN = 15.0   # 配兵页点“进攻”后等服务器进战斗的时间，期间不重复点
     ARMY_SETTLE = 1.5          # 配兵页刚弹出时点“进攻”会被游戏吞掉，等页面稳定再点
     ARMY_MAX_TRIES = 4         # 配兵页最多点几次“进攻”，仍不进战斗就收工
@@ -133,18 +136,38 @@ class ClanWarLeague(Feature):
     # ---- 联赛地图：找目标 ----
 
     def _pick_target(self, frame: np.ndarray) -> bool:
-        targets = self.ctx.matcher.match_all(frame, self.RECOMMEND_BTN,
-                                             threshold=0.80)
-        if targets:
-            self.ctx.flags.pop("league_scrolls", None)
-            self.ctx.flags.pop("league_scroll_at", None)
-            logger.info("联赛：点击推荐目标")
-            self.ctx.actions.tap(*targets[0].center)
+        """敌方基地和我方在同一张地图上，左右两列按序号对齐，上下滑动找。
+
+        先找任意敌方基地点开信息卡再点“进攻”；整张图都扫不到时，退回点右列
+        固定位置——那一行就是自己序号对应的敌方目标（我方在左、敌方在右）。
+        """
+        flags = self.ctx.flags
+        now = time.time()
+        if now - flags.get("league_pick_at", 0.0) < self.PICK_COOLDOWN:
             return True
+
+        # 已经点开某个基地的信息卡片：卡片里的“进攻!”直接复用部落战模板
+        atk = self.ctx.matcher.match(frame, self.TARGET_ATTACK_BTN,
+                                     threshold=0.90)
+        if atk:
+            flags["league_pick_at"] = now
+            logger.info("联赛：点击信息卡片里的“进攻”")
+            self.ctx.actions.tap(*atk.center)
+            return True
+
+        # 敌方基地外观随大本等级有两种（浅灰圆顶 / 灰石城堡），两个模板轮流找
+        for name in self.ENEMY_BASES:
+            hits = self.ctx.matcher.match_all(frame, name, threshold=0.80)
+            if hits:
+                flags["league_pick_at"] = now
+                flags.pop("league_scrolls", None)
+                logger.info("联赛：点击敌方基地 %s", hits[0].center)
+                self.ctx.actions.tap(*hits[0].center)
+                return True
         return self._scroll_map(frame)
 
     def _scroll_map(self, frame: np.ndarray) -> bool:
-        """敌方基地不在这屏：横向拖动地图（敌我双方在同一条地图上）。"""
+        """当前视野没有敌方基地：上下拖动地图继续找。"""
         flags = self.ctx.flags
         cfg = self.ctx.config.league
         now = time.time()
@@ -153,17 +176,33 @@ class ClanWarLeague(Feature):
 
         scrolls = flags.get("league_scrolls", 0)
         if scrolls >= cfg.scroll_max:
-            logger.warning("联赛：横向扫了 %d 步没找到可攻击的敌方基地，结束联赛",
-                           scrolls)
-            return self._leave_map(frame)
+            return self._pick_own_slot(frame)
 
         flags["league_scrolls"] = scrolls + 1
         flags["league_scroll_at"] = now
-        logger.info("联赛：横向滚动地图找敌方基地（%d/%d）", scrolls + 1,
+        logger.info("联赛：上下滑动地图找敌方基地（%d/%d）", scrolls + 1,
                     cfg.scroll_max)
-        self.ctx.actions.swipe(cfg.map_swipe_from, cfg.map_swipe_y,
-                               cfg.map_swipe_to, cfg.map_swipe_y,
+        # 手指往下滑 = 视野往上看，从地图底部一路往上扫
+        self.ctx.actions.swipe(cfg.map_x, cfg.map_swipe_top,
+                               cfg.map_x, cfg.map_swipe_bottom,
                                self.SWIPE_DURATION)
+        return True
+
+    def _pick_own_slot(self, frame: np.ndarray) -> bool:
+        """整张图扫下来都没匹配到敌方基地：点右列固定位置。
+
+        地图上我方基地在左列、敌方在右列，同一行的序号是一样的；
+        点右列任意一行就是打自己这一序号对应的对手。
+        """
+        flags = self.ctx.flags
+        idx = flags.get("league_slot_idx", 0)
+        if idx >= len(self.FALLBACK_POINTS):
+            logger.warning("联赛：扫完全图仍找不到敌方基地，结束联赛")
+            return self._leave_map(frame)
+        flags["league_slot_idx"] = idx + 1
+        x, y = self.FALLBACK_POINTS[idx]
+        logger.info("联赛：改用右列固定位置 %s 打对应序号目标", (x, y))
+        self.ctx.actions.tap(x, y)
         return True
 
     # ---- 进攻链路（与部落战一致） ----
