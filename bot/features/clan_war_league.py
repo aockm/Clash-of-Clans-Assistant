@@ -1,7 +1,10 @@
 import logging
 import time
+from collections import Counter
 
+import cv2
 import numpy as np
+import pytesseract
 
 from bot.features.base import Feature
 from bot.states.base import GameState
@@ -12,10 +15,11 @@ logger = logging.getLogger(__name__)
 class ClanWarLeague(Feature):
     """部落联赛（CWL）：每月一次，联赛期间每个账号每天打一场。
 
-    实际流程（和部落战不一样，没有“我军/敌军”切换）：
-      主村庄 → 左下角“部落”按钮 → 弹出“部落对战联赛” → 绿色“去查看”
-      → 联赛战争地图（敌我双方基地都在同一张地图上，可以左右拖动）
-      → 点敌方基地 → “进攻” → 配兵 → 确认 → 下兵。
+    实际流程：
+      主村庄 → 左下角“部落”按钮 → 联赛弹窗绿色“去查看” → 联赛战争地图
+      → 右下角“对战信息” → “我方战队”页签找绿色高亮的自己那一行读序号
+      → “敌方战队”页签找同序号那一行 → “在地图上查看” → 判断“进攻”按钮
+      （绿色可打 → 配兵 → 确认 → 下兵；灰色=次数用完 → 回营）。
 
     顶部红字是“准备日”还是“战斗日”决定了能不能打：
       准备日不能进攻，进去确认一下就回营，本账号接着打常规战；
@@ -26,21 +30,27 @@ class ClanWarLeague(Feature):
 
     ENTRY_BTN = "main_village_clan_btn"      # 主村庄左下角“部落”按钮
     GO_BTN = "league_go_btn"                # 联赛弹窗里的绿色“去查看”
-    SEASON_BTN = "league_season_btn"        # 联赛地图右下角“赛季信息”（地图标识）
     PREP_DAY = "league_prep_day"            # 顶部红字“准备日”：当天还不能进攻
-    ENEMY_BASES = ("league_enemy_base", "league_enemy_base2")  # 敌方基地两种外观
+    INFO_BTN = "league_info_btn"            # 联赛地图右下角“对战信息”
+    PANEL_TAB = "league_panel_tab"          # 面板顶部页签（判“对战信息面板”是否打开）
+    VIEW_ON_MAP_BTN = "league_view_on_map_btn"  # 点敌方行后弹窗里的“在地图上查看”
     TARGET_ATTACK_BTN = "clan_war_attack_btn"    # 敌方信息卡片里的“进攻!”（复用部落战）
-    SCOUT_BTN = "league_scout_btn"               # 卡片上的“侦察”：用来判断卡片已弹出
     ARMY_ATTACK_BTN = "army_setup_attack_btn"    # 配兵页“进攻”
     CONFIRM_ATTACK_BTN = "clan_war_confirm_btn"  # 确认进攻弹窗里的“进攻”
     BACK_BTN = "clan_war_back_btn"               # 左下角“回营”
     RESULT_MAP_BTN = "clan_war_result_map_btn"   # 结算页“战争地图”
-    # 扫不到敌方基地时的兜底点位：右列（敌方侧）常见基地位置（视频坐标）
-    FALLBACK_POINTS = ((760, 250), (900, 300), (780, 430))
+
+    # ---- 对战信息面板里的固定点击点 / 几何（视频坐标，设备固定 1600x720） ----
+    OUR_TAB_POS = (704, 42)        # “我方战队”页签
+    ENEMY_TAB_POS = (832, 42)      # “敌方战队”页签
+    ROW_X0, ROW_X1 = 225, 300      # 行号数字列的 x 范围
+    ROW_Y0, ROW_Y1 = 120, 565      # 成员列表行 y 范围
+    ROW_TAP_X = 500                # 点某一行的 x（点在行主体上，避开行号列）
+    LIST_SWIPE = (640, 480, 640, 280)  # 列表向下滚动（手指上滑，露出更靠下的成员）
 
     SWIPE_DURATION = 0.6
     PICK_COOLDOWN = 1.2        # 两次点基地/进攻的最小间隔（秒）
-    PICK_MAX_TRIES = 6         # 连点几次基地都弹不出可用的“进攻”就收工
+    LIST_SCROLL_MAX = 12       # 列表滚动次数上限（找不到就收工）
     ARMY_TAP_COOLDOWN = 15.0   # 配兵页点“进攻”后等服务器进战斗的时间，期间不重复点
     ARMY_SETTLE = 1.5          # 配兵页刚弹出时点“进攻”会被游戏吞掉，等页面稳定再点
     ARMY_MAX_TRIES = 4         # 配兵页最多点几次“进攻”，仍不进战斗就收工
@@ -59,6 +69,12 @@ class ClanWarLeague(Feature):
 
         if state == GameState.CLAN_WAR_RESULT:
             return self._back_to_map(frame)
+
+        # 对战信息面板盖在联赛地图上：赛季信息按钮没被盖住，分类器仍会判成
+        # CLAN_WAR_LEAGUE，所以要在进入状态分支前优先判面板是否打开。
+        if self.ctx.matcher.match(frame, self.PANEL_TAB, threshold=0.90):
+            flags["league_active"] = True
+            return self._panel_step(frame)
 
         session = self.ctx.session
         if session is not None and session.should_stop():
@@ -81,7 +97,10 @@ class ClanWarLeague(Feature):
                 return self._leave_map(frame, stop_session=False)
             if flags.get("needs_home"):
                 return self._after_battle(frame)
-            return self._pick_target(frame)
+            # “在地图上查看”后弹出的信息卡：进攻按钮灰=次数用完，绿=可打
+            if self._on_target_card(frame):
+                return True
+            return self._enter_panel(frame)
 
         if state == GameState.CLAN_WAR_TARGET:
             return self._attack_target(frame)
@@ -135,91 +154,205 @@ class ClanWarLeague(Feature):
             return True
         return False
 
-    # ---- 联赛地图：找目标 ----
+    # ---- 联赛地图：进入对战信息面板找目标 ----
 
-    def _pick_target(self, frame: np.ndarray) -> bool:
-        """敌方基地和我方在同一张地图上，左右两列按序号对齐，上下滑动找。
-
-        先找任意敌方基地点开信息卡再点“进攻”；整张图都扫不到时，退回点右列
-        固定位置——那一行就是自己序号对应的敌方目标（我方在左、敌方在右）。
-        """
+    def _enter_panel(self, frame: np.ndarray) -> bool:
+        """联赛地图 → 点右下角“对战信息”打开面板。"""
         flags = self.ctx.flags
         now = time.time()
         if now - flags.get("league_pick_at", 0.0) < self.PICK_COOLDOWN:
             return True
-
-        # 已经点开某个基地的信息卡片：卡片里的“进攻!”直接复用部落战模板
-        atk = self.ctx.matcher.match(frame, self.TARGET_ATTACK_BTN,
-                                     threshold=0.90)
-        if atk:
+        info = self.ctx.matcher.match(frame, self.INFO_BTN, threshold=0.90)
+        if info:
             flags["league_pick_at"] = now
-            flags["league_pick_tries"] = 0
+            flags.pop("league_phase", None)
+            flags.pop("league_scrolls", None)
+            flags.pop("league_own_slot", None)
+            logger.info("联赛：点击右下角“对战信息”")
+            self.ctx.actions.tap(*info.center)
+            return True
+        return False
+
+    def _on_target_card(self, frame: np.ndarray) -> bool:
+        """“在地图上查看”后弹出的敌方信息卡：判断“进攻”按钮能不能点。
+
+        绿色按钮分类器会判成 CLAN_WAR_TARGET 直接走 _attack_target；这里处理
+        灰色按钮（今日次数用完，分类器仍判 CLAN_WAR_LEAGUE）。
+        """
+        m = self.ctx.matcher.match(frame, self.TARGET_ATTACK_BTN, threshold=0.70)
+        if not m:
+            return False
+        x, y, w, h = m.rect
+        patch = frame[y:y + h, x:x + w]
+        if patch.size == 0:
+            return False
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        if hsv[:, :, 1].mean() < 40:
+            logger.info("联赛：进攻按钮为灰色，今日次数已用完，回营")
+            self._leave_map(frame, stop_session=False)
+        else:
             logger.info("联赛：点击信息卡片里的“进攻”")
-            self.ctx.actions.tap(*atk.center)
-            return True
+            self.ctx.actions.tap(*m.center)
+        return True
 
-        # 卡片已经弹出，但“进攻!”不可点（这个账号今天的次数用完了）：
-        # 别再挨个点基地，直接回营去正常打常规战
-        if self.ctx.matcher.match(frame, self.SCOUT_BTN, threshold=0.85):
-            logger.info("联赛：卡片里没有可用的“进攻”按钮（今日次数已用完），回营")
-            return self._leave_map(frame, stop_session=False)
+    # ---- 对战信息面板：我方/敌方战队页签 ----
 
-        # 敌方基地外观随大本等级有两种（浅灰圆顶 / 灰石城堡），两个模板轮流找
-        for name in self.ENEMY_BASES:
-            hits = self.ctx.matcher.match_all(frame, name, threshold=0.80)
-            if hits:
-                tries = flags.get("league_pick_tries", 0)
-                if tries >= self.PICK_MAX_TRIES:
-                    logger.warning("联赛：连点 %d 次基地都没弹出可进攻的卡片，回营",
-                                   tries)
-                    return self._leave_map(frame, stop_session=False)
-                flags["league_pick_tries"] = tries + 1
-                flags["league_pick_at"] = now
-                flags.pop("league_scrolls", None)
-                logger.info("联赛：点击敌方基地 %s（第 %d 次）", hits[0].center,
-                            tries + 1)
-                self.ctx.actions.tap(*hits[0].center)
-                return True
-        return self._scroll_map(frame)
-
-    def _scroll_map(self, frame: np.ndarray) -> bool:
-        """当前视野没有敌方基地：上下拖动地图继续找。"""
+    def _panel_step(self, frame: np.ndarray) -> bool:
+        """面板主流程：我方战队找绿行序号 → 敌方战队找同序号行 → 在地图上查看。"""
         flags = self.ctx.flags
-        cfg = self.ctx.config.league
-        now = time.time()
-        if now - flags.get("league_scroll_at", 0.0) < cfg.scroll_interval:
+
+        # 点敌方行后弹出的“在地图上查看”：点它回到地图并弹出该敌人信息卡
+        view = self.ctx.matcher.match(frame, self.VIEW_ON_MAP_BTN, threshold=0.90)
+        if view:
+            logger.info("联赛：点击弹窗里的“在地图上查看”")
+            flags.pop("league_phase", None)
+            flags.pop("league_own_slot", None)
+            flags.pop("league_scrolls", None)
+            self.ctx.actions.tap(*view.center)
             return True
 
-        scrolls = flags.get("league_scrolls", 0)
-        if scrolls >= cfg.scroll_max:
-            return self._pick_own_slot(frame)
+        phase = flags.get("league_phase")
+        if phase is None:
+            # 刚打开面板：先点“我方战队”页签，开始找自己
+            flags["league_phase"] = "own"
+            flags["league_scrolls"] = 0
+            logger.info("联赛：面板已打开，点击“我方战队”页签")
+            self.ctx.actions.tap(*self.OUR_TAB_POS)
+            return True
+        if phase == "own":
+            return self._find_own_slot(frame)
+        if phase == "enemy":
+            return self._find_enemy_row(frame)
+        return False
 
+    def _find_own_slot(self, frame: np.ndarray) -> bool:
+        """我方战队页签：找到背景为绿色的自己那一行，读出序号。"""
+        flags = self.ctx.flags
+        green = self._detect_green_row(frame)
+        if green is not None:
+            slot = self._read_slot_at(frame, green[1] + green[3] // 2)
+            if slot is not None:
+                flags["league_own_slot"] = slot
+                flags["league_phase"] = "enemy"
+                flags["league_scrolls"] = 0
+                logger.info("联赛：我是 %d 号，切到“敌方战队”找对应目标", slot)
+                self.ctx.actions.tap(*self.ENEMY_TAB_POS)
+                return True
+            logger.info("联赛：找到绿行但读不出序号，继续滚动")
+        return self._scroll_list(frame)
+
+    def _find_enemy_row(self, frame: np.ndarray) -> bool:
+        """敌方战队页签：找到与自己序号相同的那一行，点开。"""
+        flags = self.ctx.flags
+        target = flags.get("league_own_slot")
+        if target is None:
+            # 没有自己序号（异常），退回我方页签重找
+            flags["league_phase"] = "own"
+            flags["league_scrolls"] = 0
+            self.ctx.actions.tap(*self.OUR_TAB_POS)
+            return True
+        if time.time() - flags.get("league_scroll_at", 0.0) < 1.0:
+            return True
+        for cy, box in self._detect_row_numbers(frame):
+            if self._ocr_slot(frame, box) == target:
+                logger.info("联赛：敌方战队里找到 %d 号，点击该行", target)
+                self.ctx.actions.tap(self.ROW_TAP_X, cy)
+                return True
+        return self._scroll_list(frame)
+
+    def _scroll_list(self, frame: np.ndarray) -> bool:
+        """成员列表向下滚动，露出更靠下的成员。"""
+        flags = self.ctx.flags
+        now = time.time()
+        if now - flags.get("league_scroll_at", 0.0) < 1.0:
+            return True
+        scrolls = flags.get("league_scrolls", 0)
+        if scrolls >= self.LIST_SCROLL_MAX:
+            logger.warning("联赛：列表滚到底仍未找到目标，退出联赛")
+            return self._leave_map(frame, stop_session=False)
         flags["league_scrolls"] = scrolls + 1
         flags["league_scroll_at"] = now
-        logger.info("联赛：上下滑动地图找敌方基地（%d/%d）", scrolls + 1,
-                    cfg.scroll_max)
-        # 手指往下滑 = 视野往上看，从地图底部一路往上扫
-        self.ctx.actions.swipe(cfg.map_x, cfg.map_swipe_top,
-                               cfg.map_x, cfg.map_swipe_bottom,
-                               self.SWIPE_DURATION)
+        x1, y1, x2, y2 = self.LIST_SWIPE
+        logger.info("联赛：向下滚动成员列表（%d/%d）", scrolls + 1,
+                    self.LIST_SCROLL_MAX)
+        self.ctx.actions.swipe(x1, y1, x2, y2, 0.4)
         return True
 
-    def _pick_own_slot(self, frame: np.ndarray) -> bool:
-        """整张图扫下来都没匹配到敌方基地：点右列固定位置。
+    # ---- 行号 / 绿行 视觉检测 ----
 
-        地图上我方基地在左列、敌方在右列，同一行的序号是一样的；
-        点右列任意一行就是打自己这一序号对应的对手。
+    def _detect_green_row(self, frame: np.ndarray) -> tuple[int, int, int, int] | None:
+        """找到成员列表里背景为绿色的那一行（自己），返回 (x, y, w, h)。"""
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, np.array([35, 50, 60]),
+                           np.array([85, 255, 255]))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        best = None
+        for c in cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                  cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(c)
+            if w < 400 or not (30 <= h <= 150) or w * h < 15000 or y < 150:
+                continue
+            if best is None or w * h > best[2] * best[3]:
+                best = (x, y, w, h)
+        return best
+
+    def _detect_row_numbers(self, frame: np.ndarray) -> list[tuple[int, tuple[int, int, int, int]]]:
+        """检测行号列里的白字数字，返回 [(centerY, (x, y, w, h))]，按 y 排序。
+
+        行号是白字黑描边（如“6.”），紧跟其右的蓝星 TH 徽章数字要避开，
+        所以只框 x 在 ROW_X0..ROW_X1 这一窄列。
         """
-        flags = self.ctx.flags
-        idx = flags.get("league_slot_idx", 0)
-        if idx >= len(self.FALLBACK_POINTS):
-            logger.warning("联赛：扫完全图仍找不到敌方基地，结束联赛")
-            return self._leave_map(frame)
-        flags["league_slot_idx"] = idx + 1
-        x, y = self.FALLBACK_POINTS[idx]
-        logger.info("联赛：改用右列固定位置 %s 打对应序号目标", (x, y))
-        self.ctx.actions.tap(x, y)
-        return True
+        area = frame[self.ROW_Y0:self.ROW_Y1, self.ROW_X0:self.ROW_X1]
+        if area.size == 0:
+            return []
+        hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+        white = ((hsv[:, :, 2] > 230) & (hsv[:, :, 1] < 55)).astype(np.uint8) * 255
+        white = cv2.morphologyEx(white, cv2.MORPH_CLOSE, np.ones((3, 9), np.uint8))
+        rows: list[tuple[int, tuple[int, int, int, int]]] = []
+        for c in cv2.findContours(white, cv2.RETR_EXTERNAL,
+                                  cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x, y, w, h = cv2.boundingRect(c)
+            if not (11 <= h <= 28 and 6 <= w <= 45):
+                continue
+            cy = self.ROW_Y0 + y + h // 2
+            rows.append((cy, (self.ROW_X0 + x, self.ROW_Y0 + y, w, h)))
+        rows.sort(key=lambda r: r[0])
+        return rows
+
+    def _read_slot_at(self, frame: np.ndarray, cy: int) -> int | None:
+        """读 centerY 最接近 cy 的那一行号。"""
+        rows = self._detect_row_numbers(frame)
+        if not rows:
+            return None
+        best = min(rows, key=lambda r: abs(r[0] - cy))
+        if abs(best[0] - cy) > 30:
+            return None
+        return self._ocr_slot(frame, best[1])
+
+    def _ocr_slot(self, frame: np.ndarray,
+                  box: tuple[int, int, int, int]) -> int | None:
+        """行号白字 OCR：多阈值 × 多放大 × 多 psm 投票。"""
+        x, y, w, h = box
+        crop = frame[max(0, y - 5):y + h + 5, max(0, x - 8):x + w + 8]
+        if crop.size == 0:
+            return None
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        votes: Counter[int] = Counter()
+        for thr in (235, 245, 252):
+            for scale in (6, 9):
+                big = cv2.resize(gray, None, fx=scale, fy=scale,
+                                 interpolation=cv2.INTER_CUBIC)
+                mask = (big > thr).astype(np.uint8) * 255
+                mask = cv2.copyMakeBorder(255 - mask, 25, 25, 25, 25,
+                                          cv2.BORDER_CONSTANT, value=255)
+                for psm in (7, 8, 10, 13):
+                    text = pytesseract.image_to_string(
+                        mask, config=f"--psm {psm} -c "
+                                     f"tessedit_char_whitelist=0123456789")
+                    digits = "".join(ch for ch in text if ch.isdigit())
+                    if digits:
+                        votes[int(digits)] += 1
+        return votes.most_common(1)[0][0] if votes else None
 
     # ---- 进攻链路（与部落战一致） ----
 
