@@ -207,12 +207,17 @@ class Orchestrator:
             if delay <= 1.0:
                 return
             chunk = min(delay, self.IDLE_CHECK_INTERVAL)
+            slot = time.time() + delay
             logger.info("本轮结束，等待 %.0f 分钟后启动下一轮（%s）", delay / 60,
-                        time.strftime("%H:%M", time.localtime(time.time() + delay)))
+                        time.strftime("%H:%M", time.localtime(slot)))
             time.sleep(chunk)
             if chunk >= delay:
                 return
             self._upgrade_finished_accounts()
+            if time.time() >= slot:
+                # 空闲检查跑过了启动点：立刻开跑，别等下一个点把这轮整轮跳过
+                logger.info("空闲检查超过启动点，立即开始本轮")
+                return
 
     def _upgrade_finished_accounts(self) -> None:
         """空闲期检查：Redis 里有建筑完工的账号，进游戏把空出来的工人用掉。"""
@@ -230,13 +235,14 @@ class Orchestrator:
             return
         for name in finished:
             self._process_account(name, (0, 0), upgrade_only=True)
-        self._release_device()
+        self._release_device(reason="空闲检查结束")
 
-    def _release_device(self, current: str | None = None) -> None:
+    def _release_device(self, current: str | None = None,
+                        reason: str = "本轮结束") -> None:
         """本轮收工：先补截当天还没截的监控图，再退出游戏并锁屏。"""
         self._capture_monitor_pending(current)
         pkg = self.config.device.game_package
-        logger.info("本轮结束，退出游戏并锁屏")
+        logger.info("%s，退出游戏并锁屏", reason)
         try:
             self.ctx.adb.force_stop_app(pkg)
             time.sleep(1.0)

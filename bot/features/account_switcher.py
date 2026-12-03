@@ -85,20 +85,31 @@ class AccountSwitcher:
         self._names = cfg.names
         self._cache = _LevelCache(CACHE_PATH, cfg.th_cache_hours)
 
+    MAX_RESTARTS = 5   # 回不到主村庄 / 找不到账号时，最多重启游戏几次
+
     def switch_to(self, name: str) -> int | None:
         """切到指定账号，返回该账号大本营等级；失败返回 None。
 
-        未找到账号时重启游戏再试（最多重启 2 次）。
+        回不到主村庄、或账号列表里翻不到目标时，都重启游戏重试，
+        重启次数上限 5 次，超过就放弃本轮。
         """
-        for attempt in range(3):  # 首次 + 重启游戏重试 2 次
-            if attempt > 0:
-                logger.info("未找到账号 %s，重启游戏后重试（%d/2）", name, attempt)
+        restarts = 0
+        while True:
+            if restarts:
+                logger.info("重启游戏后重试切换账号 %s（重启 %d/%d）",
+                            name, restarts, self.MAX_RESTARTS)
                 self._restart_game()
 
             self._ensure_foreground()
             if not self._ensure_village(15):
-                logger.warning("当前不在主村庄，无法切换账号")
-                return None
+                if restarts >= self.MAX_RESTARTS:
+                    logger.error("当前不在主村庄，已重启游戏 %d 次仍回不去，放弃本轮切换",
+                                 restarts)
+                    return None
+                restarts += 1
+                logger.warning("当前不在主村庄，无法切换账号，重启游戏后重试（%d/%d）",
+                               restarts, self.MAX_RESTARTS)
+                continue
 
             logger.info("切换账号：%s", name)
             if not self._open_settings():
@@ -115,9 +126,11 @@ class AccountSwitcher:
             target = self._locate_account(name)
             if target is None:
                 self.ctx.actions.tap(*self.SWITCH_CLOSE)
-                if attempt >= 2:
-                    logger.warning("切换账号 %s 失败：未找到账号（已重启游戏 2 次）", name)
+                if restarts >= self.MAX_RESTARTS:
+                    logger.warning("切换账号 %s 失败：未找到账号（已重启游戏 %d 次）",
+                                   name, restarts)
                     return None
+                restarts += 1
                 continue  # 触发下一次循环的重启
 
             if target["y"] > 500 or target["y"] < 110:
@@ -133,7 +146,6 @@ class AccountSwitcher:
                 return target["th"]
             logger.warning("切换账号 %s 后未回到主村庄", name)
             return None
-        return None
 
     def _target_th(self, row: dict) -> int | None:
         """读目标账号的大本营等级：以画面为准，识别失败才用缓存兜底。

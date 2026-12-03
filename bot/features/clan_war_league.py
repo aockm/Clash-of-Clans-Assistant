@@ -30,6 +30,7 @@ class ClanWarLeague(Feature):
     PREP_DAY = "league_prep_day"            # 顶部红字“准备日”：当天还不能进攻
     ENEMY_BASES = ("league_enemy_base", "league_enemy_base2")  # 敌方基地两种外观
     TARGET_ATTACK_BTN = "clan_war_attack_btn"    # 敌方信息卡片里的“进攻!”（复用部落战）
+    SCOUT_BTN = "league_scout_btn"               # 卡片上的“侦察”：用来判断卡片已弹出
     ARMY_ATTACK_BTN = "army_setup_attack_btn"    # 配兵页“进攻”
     CONFIRM_ATTACK_BTN = "clan_war_confirm_btn"  # 确认进攻弹窗里的“进攻”
     BACK_BTN = "clan_war_back_btn"               # 左下角“回营”
@@ -39,6 +40,7 @@ class ClanWarLeague(Feature):
 
     SWIPE_DURATION = 0.6
     PICK_COOLDOWN = 1.2        # 两次点基地/进攻的最小间隔（秒）
+    PICK_MAX_TRIES = 6         # 连点几次基地都弹不出可用的“进攻”就收工
     ARMY_TAP_COOLDOWN = 15.0   # 配兵页点“进攻”后等服务器进战斗的时间，期间不重复点
     ARMY_SETTLE = 1.5          # 配兵页刚弹出时点“进攻”会被游戏吞掉，等页面稳定再点
     ARMY_MAX_TRIES = 4         # 配兵页最多点几次“进攻”，仍不进战斗就收工
@@ -151,17 +153,31 @@ class ClanWarLeague(Feature):
                                      threshold=0.90)
         if atk:
             flags["league_pick_at"] = now
+            flags["league_pick_tries"] = 0
             logger.info("联赛：点击信息卡片里的“进攻”")
             self.ctx.actions.tap(*atk.center)
             return True
+
+        # 卡片已经弹出，但“进攻!”不可点（这个账号今天的次数用完了）：
+        # 别再挨个点基地，直接回营去正常打常规战
+        if self.ctx.matcher.match(frame, self.SCOUT_BTN, threshold=0.85):
+            logger.info("联赛：卡片里没有可用的“进攻”按钮（今日次数已用完），回营")
+            return self._leave_map(frame, stop_session=False)
 
         # 敌方基地外观随大本等级有两种（浅灰圆顶 / 灰石城堡），两个模板轮流找
         for name in self.ENEMY_BASES:
             hits = self.ctx.matcher.match_all(frame, name, threshold=0.80)
             if hits:
+                tries = flags.get("league_pick_tries", 0)
+                if tries >= self.PICK_MAX_TRIES:
+                    logger.warning("联赛：连点 %d 次基地都没弹出可进攻的卡片，回营",
+                                   tries)
+                    return self._leave_map(frame, stop_session=False)
+                flags["league_pick_tries"] = tries + 1
                 flags["league_pick_at"] = now
                 flags.pop("league_scrolls", None)
-                logger.info("联赛：点击敌方基地 %s", hits[0].center)
+                logger.info("联赛：点击敌方基地 %s（第 %d 次）", hits[0].center,
+                            tries + 1)
                 self.ctx.actions.tap(*hits[0].center)
                 return True
         return self._scroll_map(frame)
