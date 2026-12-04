@@ -81,8 +81,9 @@ class Orchestrator:
 
     HOME_BTN = (64, 520)   # 搜索页左下角“回营”按钮（视频坐标）
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
+    LOOT_FULL_WAR_WAIT = 120.0    # 资源满了但还有联赛/部落战要打时，最多为它们等多久
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
-    LOADING_TIMEOUT = 300.0       # 加载卡住超过该时长（秒）就重启游戏
+    LOADING_TIMEOUT = 600.0       # 加载卡住超过该时长（秒）就重启游戏（联赛点进攻到进战场要留足 10 分钟）
     MONITOR_WINDOW_HOURS = 6      # 监控截图窗口：monitor.hour 起往后这么久内补截都算当天的
 
     def __init__(self, config: Config) -> None:
@@ -370,6 +371,10 @@ class Orchestrator:
             # 资源满了不能进攻，但正该把资源花在升级上，否则这个账号永远不升级；
             # 空闲期进来是因为有工人空出来了，同样直接升级
             self._upgrade_sweep()
+            if (self.ctx.flags.get("upgrade_exhausted")
+                    or self.ctx.flags.get("upgrade_nobusy_at")):
+                logger.info("账号 %s 资源已满且没有可升级的建筑，切换下一个账号",
+                            name or "当前账号")
 
         if name and self.ctx.store is not None:
             self._record_account_state(name)
@@ -664,6 +669,7 @@ class Orchestrator:
                 self.fallback_handler.on_enter(frame)
             return
         self.fallback_handler.reset()
+        loot_full = False
         if state == GameState.MAIN_VILLAGE:
             if time.time() < self.ctx.flags.get("reward_grace_until", 0.0):
                 # 战后奖励弹窗（胜利之星/宝箱）会晚几秒才盖上来，先等它出现
@@ -678,11 +684,8 @@ class Orchestrator:
                 self.ctx.flags["await_confirm"] = False
                 self.ctx.flags["battle_history"] = []
                 self.ctx.flags.pop("battle_started_at", None)
-            # 部落战/联赛不受资源上限限制：金币/圣水满了也要照常出手
-            if (not self.config.clan_war.enabled
-                    and not self.config.league.enabled
-                    and self._loot_full(frame)):
-                return
+            # 资源满了就不再打常规战；联赛/部落战该打的场次照常打（不受资源限制）
+            loot_full = self._loot_full(frame)
             # 本账号场次已打完：只等回村收尾，不再开新的一轮搜索
             if (self.session.should_stop()
                     and not self.ctx.flags.get("deployed")
@@ -690,6 +693,9 @@ class Orchestrator:
                 return
         for feat in self.features:
             try:
+                if loot_full and isinstance(feat, Attacker):
+                    # 资源已满：跳过“搜对手打常规战”，把时间留给升级/换号
+                    continue
                 if feat.run():
                     if isinstance(feat, Deployer):
                         self.session.record_attack()
@@ -773,17 +779,42 @@ class Orchestrator:
         return True
 
     def _loot_full(self, frame) -> bool:
-        """金币和圣水都满了就不再进攻（留时间让援兵/工人慢慢用掉）。"""
+        """金币和圣水都满了就不再打常规战（联赛/部落战不受资源上限限制）。"""
         ratio = self.config.accounts.loot_full_ratio
         if not self.loot_meter.is_full(frame, ratio):
             return False
-        if not self.ctx.flags.get("loot_full_stop"):
+        flags = self.ctx.flags
+        if not flags.get("loot_full_stop"):
             gold, elixir = self.loot_meter.ratios(frame)
-            self.ctx.flags["loot_full_stop"] = True
+            flags["loot_full_stop"] = True
+            flags["loot_full_since"] = time.time()
+            logger.info("资源已满（金币 %.0f%% / 圣水 %.0f%%，阈值 %.0f%%），"
+                        "本账号不再打常规战", gold * 100, elixir * 100, ratio * 100)
+        # 还有联赛/部落战要打就先留着这一轮（这两种进攻不看资源）；
+        # 但最多等一段时间，免得这两种打不了时一直卡在这个号上换不了号
+        pending = self._war_pending()
+        waited = time.time() - flags.get("loot_full_since", time.time())
+        if pending and waited >= self.LOOT_FULL_WAR_WAIT:
+            logger.warning("资源已满，但联赛/部落战等了 %.0f 秒仍打不了，先结束本账号",
+                           waited)
+            pending = False
+        if not pending:
             self.session.stop()
-            logger.info("资源已满（金币 %.0f%% / 圣水 %.0f%%，阈值 %.0f%%），本账号不再进攻",
-                        gold * 100, elixir * 100, ratio * 100)
         return True
+
+    def _war_pending(self) -> bool:
+        """本账号是否还有该打的联赛/部落战（这两种进攻不看资源，满了也要打）。"""
+        flags = self.ctx.flags
+        if self.config.clan_war.enabled and not flags.get("clan_war_done"):
+            used = flags.get("clan_war_attacks", 0)
+            if used < self.config.clan_war.attacks_per_session:
+                return True
+        if self.config.league.enabled and not flags.get("league_done"):
+            name = self.ctx.account_name
+            if name and self.ctx.store is not None:
+                return not self.ctx.store.league_done(
+                    time.strftime("%Y-%m-%d"), name)
+        return False
 
     def _save_debug_frame(self, frame, state: GameState) -> None:
         if self._debug_dir is None:

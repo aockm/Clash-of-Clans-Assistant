@@ -18,6 +18,7 @@ class StateClassifier:
         (GameState.REWARD, "loading_reward_chest"),
         (GameState.REWARD, "star_bonus_collect_btn"),
         (GameState.REWARD, "reward_card_continue_btn"),
+        (GameState.REWARD, "reward_continue_btn"),
         # 部落战流程：确认进攻弹窗 / 敌方目标信息里的“进攻”都是绿色按钮，
         # 必须排在升级确认框之前，否则会被误判成 BUILDING_PANEL
         (GameState.CLAN_WAR_CONFIRM, "clan_war_confirm_btn"),
@@ -57,6 +58,7 @@ class StateClassifier:
         "results_return_home": 0.90,
         "loading_reward_chest": 0.78,   # 宝箱图案随奖励档位变化，相似度只有 ~0.83
         "reward_card_continue_btn": 0.85,
+        "reward_continue_btn": 0.85,
         "upgrade_confirm_btn": 0.90,
         "clan_war_confirm_btn": 0.95,
         "clan_war_result_map_btn": 0.85,

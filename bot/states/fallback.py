@@ -19,6 +19,7 @@ class FallbackHandler(StateHandler):
     RESTART_AFTER = 45.0   # 连续 UNKNOWN 超过该时长（秒）则重启游戏
     BATTLE_RESTART_AFTER = 190.0  # 战斗中（已落兵）的容忍时长：一场最多 3 分钟
     RESTART_WAIT = 30.0    # 重启后等待游戏加载的时长，期间不再次重启
+    LEAGUE_LOAD_GRACE = 600.0  # 联赛点完“进攻”到进战场的加载窗口，期间不重启游戏
 
     # 依次尝试：奖励/提示弹窗的“继续”
     DISMISS_TEMPLATES = ("popup_continue_btn",)
@@ -36,6 +37,11 @@ class FallbackHandler(StateHandler):
     def on_enter(self, frame: np.ndarray) -> GameState | None:
         now = time.time()
         if now < self._restart_until:
+            return None
+        if self._league_loading(now):
+            # 联赛点完“进攻”正在加载进战场：这时重启游戏等于白扔一次进攻，
+            # 老老实实等到战斗画面上来（或联赛自己的等待窗口超时）
+            self._unknown_since = None
             return None
         self._attempts += 1
         for name in self.DISMISS_TEMPLATES:
@@ -60,6 +66,14 @@ class FallbackHandler(StateHandler):
             self._unknown_since = None
             self._restart_until = now + self.RESTART_WAIT
         return None
+
+    def _league_loading(self, now: float) -> bool:
+        """联赛刚点完“进攻”，正处在加载进战场的窗口里。"""
+        flags = self.ctx.flags
+        if not flags.get("league_attack_confirmed"):
+            return False
+        since = flags.get("league_army_since")
+        return since is not None and now - since < self.LEAGUE_LOAD_GRACE
 
     def _dump_unknown(self, frame: np.ndarray) -> None:
         """把认不出来的画面存到 logs/，方便事后查是什么页面。"""
