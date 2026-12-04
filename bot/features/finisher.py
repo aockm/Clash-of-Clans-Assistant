@@ -11,15 +11,18 @@ logger = logging.getLogger(__name__)
 
 
 class Finisher(Feature):
-    """战斗收尾：等兵力打光、摧毁率稳定或敌方资源长时间不动后结束战斗。
+    """战斗收尾：普通战保留“兵力耗尽/资源无变化”的提前结束，部落战/联赛等自然结束。
 
-    不立刻放弃，避免兵还在路上就结算导致摧毁率偏低。
+    普通战（打资源）希望兵力打光就早点结算，别干等倒计时；
+    部落战 / 联赛要的是把对手尽可能打满，下完兵就等战斗自然结束（倒计时归零），
+    只在上限时间超时（防卡死）时兜底点一次“结束战斗”。
     """
 
     name = "finisher"
 
     ROI_DESTROY = (1170, 414, 46, 32)
 
+    BATTLE_TIMEOUT = 300.0   # 部落战/联赛战斗时长上限（3 分钟倒计时 + 余量）
     CONFIRM_TIMEOUT = 10.0
 
     def run(self) -> bool:
@@ -35,6 +38,39 @@ class Finisher(Feature):
         if self.ctx.classifier.classify(frame).state != GameState.BATTLE:
             return False
 
+        if self._is_war_battle():
+            return self._wait_natural_end(frame)
+        return self._early_end(frame)
+
+    def _is_war_battle(self) -> bool:
+        flags = self.ctx.flags
+        return bool(flags.get("league_active") or flags.get("clan_war_active"))
+
+    # ---- 部落战 / 联赛：等自然结束 ----
+
+    def _wait_natural_end(self, frame: np.ndarray) -> bool:
+        started = self.ctx.flags.get("battle_started_at")
+        if started is None:
+            started = self.ctx.flags["battle_started_at"] = time.time()
+        if time.time() - started < self.BATTLE_TIMEOUT:
+            # 战斗自然结束前不做任何事，等倒计时归零进入结算页
+            return False
+
+        # 超时兜底：战斗仍未自然结束（网络卡顿/倒计时异常等）
+        m = (self.ctx.matcher.match(frame, "battle_end_battle_btn")
+             or self.ctx.matcher.match(frame, "battle_giveup_btn", threshold=0.85))
+        if not m:
+            return False
+        logger.warning("战斗超过 %.0f 秒仍未自然结束，兜底结束战斗",
+                       self.BATTLE_TIMEOUT)
+        self.ctx.actions.tap(*m.center)
+        self.ctx.flags["await_confirm"] = True
+        self.ctx.flags["await_confirm_at"] = time.time()
+        return True
+
+    # ---- 普通战：兵力耗尽/资源无变化时提前结束 ----
+
+    def _early_end(self, frame: np.ndarray) -> bool:
         now = time.time()
         cfg = self.ctx.config.battle_end
         if now - self.ctx.flags.get("last_sample", 0.0) < cfg.sample_interval:
@@ -96,6 +132,7 @@ class Finisher(Feature):
             self.ctx.flags["await_confirm"] = False
             self.ctx.flags["deployed"] = False
             self.ctx.flags["battle_history"] = []
+            self.ctx.flags.pop("battle_started_at", None)
             return True
 
         if time.time() - self.ctx.flags.get("await_confirm_at", 0) > self.CONFIRM_TIMEOUT:
@@ -105,4 +142,5 @@ class Finisher(Feature):
             self.ctx.flags["await_confirm"] = False
             self.ctx.flags["deployed"] = False
             self.ctx.flags["battle_history"] = []
+            self.ctx.flags.pop("battle_started_at", None)
         return True

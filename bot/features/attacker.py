@@ -51,6 +51,7 @@ class Attacker(Feature):
             self.ctx.flags["deployed"] = False
             self.ctx.flags["await_confirm"] = False
             self.ctx.flags["battle_history"] = []
+            self.ctx.flags.pop("battle_started_at", None)
             self.ctx.flags.pop("deploy_skip_logged", None)
             # 回村后可能弹胜利之星奖励/宝箱，这段时间不算“已回村”
             self.ctx.flags["reward_grace_until"] = time.time() + REWARD_GRACE

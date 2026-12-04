@@ -78,6 +78,7 @@ class Deployer(Feature):
         self.ctx.flags["battle_zoomed"] = False
         self.ctx.flags["battle_history"] = []
         self.ctx.flags["last_sample"] = 0.0
+        self.ctx.flags["battle_started_at"] = time.time()
         return True
 
     def _slot_report(self, frame: np.ndarray, cfg) -> str:

@@ -27,7 +27,7 @@ deploy:
   card_slot_pitch: 81         # 相邻卡牌中心间距
   card_slot_count: 11         # 卡槽总数
   boundary_margin: 40         # 红区外扩距离，部署点落在红区外
-  max_rounds: 7               # 每个兵种最多投放轮次（每轮把所有边界点各点一次）
+  max_rounds: 10               # 每个兵种最多投放轮次（每轮把所有边界点各点一次）
   map_bottom: 365             # 卡牌栏起始 y，边界线低于此值会被遮挡
   max_recenter: 3             # 底部边界被遮挡时，最多向下拖动地图的次数
 
@@ -43,7 +43,7 @@ clan_war:
   back_interval: 1.0            # 返回主村庄时连续点返回键的间隔
 
 league:                        # 部落联赛（CWL）：每月一次，联赛期间每个账号每天打一场
-  enabled: true                # 联赛进行中才开启；准备日会自动跳过，不占常规进攻
+  enabled: false                # 联赛进行中才开启；准备日会自动跳过，不占常规进攻
   attacks_per_day: 1            # 每个账号每天最多打几场联赛（通常 1）
   scroll_max: 8                 # 上下扫描时最多滑几步
   scroll_interval: 1.0
@@ -86,8 +86,8 @@ accounts:
     - DuskBlackJoker
     - DuskAceOfSpades
     - DuskAceOfHearts
-    - DuskAceDiamond
-    - DuskAceOfClubs
+    # - DuskAceDiamond
+    # - DuskAceOfClubs
   attacks_per_account: 4      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
   reward_taps: 5              # 切号加载页出现宝箱奖励时连续点击次数
   th_cache_hours: 168         # 大本营等级缓存有效期（7 天），过期后重新识别
@@ -108,7 +108,7 @@ schedule:                     # 定时启动：打完一轮后，等到下一个
 
 monitor:                      # 每日监控截图：过了 hour 之后，每个账号当天截一次完整村庄并上传 R2
   enabled: true
-  hour: 11                    # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
+  hour: 12                    # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
   output_dir: screenshots/monitor   # 本地落盘目录（上传用的就是这张原图）
 
 logging:

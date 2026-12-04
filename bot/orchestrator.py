@@ -677,6 +677,7 @@ class Orchestrator:
                 self.ctx.flags["deployed"] = False
                 self.ctx.flags["await_confirm"] = False
                 self.ctx.flags["battle_history"] = []
+                self.ctx.flags.pop("battle_started_at", None)
             # 部落战/联赛不受资源上限限制：金币/圣水满了也要照常出手
             if (not self.config.clan_war.enabled
                     and not self.config.league.enabled
@@ -730,8 +731,8 @@ class Orchestrator:
         except Exception:
             logger.exception("重启游戏失败")
         for key in ("attack_accepted", "deployed", "await_confirm", "needs_home",
-                    "battle_zoomed", "battle_history", "next_attempts",
-                    "last_sample", "base_center"):
+                    "battle_zoomed", "battle_history", "battle_started_at",
+                    "next_attempts", "last_sample", "base_center"):
             self.ctx.flags.pop(key, None)
 
     def _attack_unavailable(self, frame) -> bool:
