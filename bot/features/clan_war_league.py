@@ -273,20 +273,63 @@ class ClanWarLeague(Feature):
 
     def _read_own_slot(self, frame: np.ndarray,
                        green: tuple[int, int, int, int]) -> int | None:
-        """绿行自己的序号：整列行号 OCR + 行距栅格拟合。
+        """绿框内读自己的序号：先框出绿色高亮行，只认这一行里的数字。
 
-        两位数常被读丢十位（12 → 2），所以不直接信绿行那一格，而是把整列
-        行号一起认出来、用“相邻行号连续”的等差序列纠偏后再取绿行所在行的值。
+        游戏画字的两位数经常被整段读丢十位（12 → 2）。这行的数字是白字黑描边、
+        底色是绿色高亮，所以先按亮色连通块数出“这行到底几位数”，位数对不上
+        就把读丢的十位补回来，不再去猜整列行号。
         """
-        cy = green[1] + green[3] // 2
-        rows = self._detect_row_numbers(frame)
-        if rows:
-            ocred = [(c, b, self._ocr_slot(frame, b)[0]) for c, b in rows]
-            slots = self._fit_slots(ocred)
-            nearest = min(ocred, key=lambda r: abs(r[0] - cy))
-            if slots and abs(nearest[0] - cy) <= 40:
-                return slots.get(nearest[0])
-        return self._read_slot_at(frame, cy)
+        x, y, w, h = green
+        cy = y + h // 2
+        crop = frame[max(0, cy - 14):cy + 14, x + 2:x + 52]
+        if crop.size == 0:
+            return None
+        value, _ = self._vote_digits(crop)
+        if value is None:
+            return self._read_slot_at(frame, cy)
+        count = self._digit_count(crop)
+        if count > len(str(value)):
+            tens = self._leading_digit(crop)
+            if tens:
+                value = int(f"{tens}{value:0{count - 1}d}")
+        if not 1 <= value <= 50:
+            return None
+        return value
+
+    @staticmethod
+    def _digit_mask(crop: np.ndarray) -> np.ndarray:
+        """绿底上的白字：按亮色取掩膜。"""
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        return ((gray > 235) * 255).astype(np.uint8)
+
+    def _digit_count(self, crop: np.ndarray) -> int:
+        """这行数字有几位：白字互不相连，亮色连通块个数就是位数。"""
+        n, _, stats, _ = cv2.connectedComponentsWithStats(
+            self._digit_mask(crop), 8)
+        return sum(1 for i in range(1, n)
+                   if stats[i][4] >= 12 and stats[i][3] >= 8)
+
+    def _leading_digit(self, crop: np.ndarray) -> str:
+        """最左边那一位（被读丢的十位）：认不出来但很细很窄时按 1 处理。"""
+        mask = self._digit_mask(crop)
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        comps = sorted((stats[i][0], i) for i in range(1, n)
+                       if stats[i][4] >= 12 and stats[i][3] >= 8)
+        if not comps:
+            return ""
+        _, idx = comps[0]
+        x, _, w, _, _ = stats[idx]
+        sub = (lab[:, x:x + w] == idx).astype(np.uint8) * 255
+        img = cv2.resize(255 - sub, None, fx=8, fy=8,
+                         interpolation=cv2.INTER_CUBIC)
+        img = cv2.copyMakeBorder(img, 30, 30, 30, 30,
+                                 cv2.BORDER_CONSTANT, value=255)
+        text = pytesseract.image_to_string(
+            img, config="--psm 10 -c tessedit_char_whitelist=0123456789")
+        digit = "".join(ch for ch in text if ch.isdigit())
+        if digit:
+            return digit
+        return "1" if w <= 7 else ""
 
     def _scroll_list(self, frame: np.ndarray) -> bool:
         """成员列表向下滚动，露出更靠下的成员。"""
@@ -465,6 +508,12 @@ class ClanWarLeague(Feature):
         """行号白字 OCR：多阈值 × 多放大 × 多 psm 投票，返回（票数最多的值, 票数）。"""
         x, y, w, h = box
         crop = frame[max(0, y - 5):y + h + 5, max(0, x - 8):x + w + 8]
+        if crop.size == 0:
+            return None, 0
+        return self._vote_digits(crop)
+
+    def _vote_digits(self, crop: np.ndarray) -> tuple[int | None, int]:
+        """同一块数字用多组阈值/放大/psm 各认一次再投票。"""
         if crop.size == 0:
             return None, 0
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
