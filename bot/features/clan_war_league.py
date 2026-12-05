@@ -31,6 +31,7 @@ class ClanWarLeague(Feature):
     ENTRY_BTN = "main_village_clan_btn"      # 主村庄左下角“部落”按钮
     GO_BTN = "league_go_btn"                # 联赛弹窗里的绿色“去查看”
     PREP_DAY = "league_prep_day"            # 顶部红字“准备日”：当天还不能进攻
+    WAR_ENDED = "league_war_ended"          # “战争已结束”弹窗：上一场结束、下一场准备中
     INFO_BTN = "league_info_btn"            # 联赛地图右下角“对战信息”
     PANEL_TAB = "league_panel_tab"          # 面板顶部页签（判“对战信息面板”是否打开）
     VIEW_ON_MAP_BTN = "league_view_on_map_btn"  # 点敌方行后弹窗里的“在地图上查看”
@@ -52,11 +53,6 @@ class ClanWarLeague(Feature):
     SWIPE_DURATION = 0.6
     PICK_COOLDOWN = 1.2        # 两次点基地/进攻的最小间隔（秒）
     LIST_SCROLL_MAX = 12       # 列表滚动次数上限（找不到就收工）
-    ROW_PITCH = 69.5           # 成员列表行高（视频坐标）
-    OWN_ROW1_Y = 170.0         # 我方页签：列表滚到顶时 1 号行号框的中心 y
-    ENEMY_ROW1_Y = 195.0       # 敌方页签：列表滚到顶时 1 号行号框的中心 y
-    LIST_TOP_EPS = 4.0         # 滑一屏后位移小于该值，说明已经滚到顶了
-    LIST_STRIP = (140, 560, 225, 312)   # 行号列区域（y0, y1, x0, x1）
     ARMY_WAIT = 600.0          # 配兵页点“进攻”后每轮等 10 分钟，超时回地图重试（不回营）
     ARMY_RETAP = 45.0          # 等待期间补点间隔（游戏偶尔会把这一次点击吞掉）
     ARMY_STUCK_ROUNDS = 2      # 连续几轮（每轮 10 分钟）都进不了战斗才算真卡住，这时才回营
@@ -73,6 +69,13 @@ class ClanWarLeague(Feature):
 
         flags = self.ctx.flags
         state = self.ctx.classifier.classify(frame).state
+
+        # 准备日/准备中：联赛这一轮还没开始，打不了。本轮直接跳过联赛，
+        # 等下一轮（下次切到这个账号）再进来看看联赛开了没有。
+        if flags.get("league_skip_round"):
+            return False
+        if self._is_prep_day(frame):
+            return self._skip_round(frame, state)
 
         if state == GameState.CLAN_WAR_RESULT:
             return self._back_to_map(frame)
@@ -98,10 +101,6 @@ class ClanWarLeague(Feature):
             flags["league_active"] = True
             if flags.get("league_done"):
                 return self._tap_back(frame)
-            # 准备日：确认一下就走，本账号今天还能照常打常规战
-            if self.ctx.matcher.match(frame, self.PREP_DAY, threshold=0.80):
-                logger.info("联赛：今天是准备日，不能进攻，回营")
-                return self._leave_map(frame, stop_session=False)
             if flags.get("needs_home"):
                 return self._after_battle(frame)
             # “在地图上查看”后弹出的信息卡：进攻按钮灰=次数用完，绿=可打
@@ -115,6 +114,30 @@ class ClanWarLeague(Feature):
             return self._confirm_army(frame)
         if state == GameState.CLAN_WAR_CONFIRM:
             return self._confirm_attack(frame)
+        return False
+
+    # ---- 准备日：本轮跳过 ----
+
+    def _is_prep_day(self, frame: np.ndarray) -> bool:
+        """联赛还没开打：地图顶栏“准备日”红字，或“战争已结束”弹窗。"""
+        if self.ctx.matcher.match(frame, self.PREP_DAY, threshold=0.80):
+            return True
+        return bool(self.ctx.matcher.match(frame, self.WAR_ENDED, threshold=0.85))
+
+    def _skip_round(self, frame: np.ndarray, state: GameState) -> bool:
+        """准备日/上一场已结束：打不了，标记本轮跳过，能回村就回村，下一轮再看。"""
+        flags = self.ctx.flags
+        flags["league_skip_round"] = True
+        if self.ctx.matcher.match(frame, self.WAR_ENDED, threshold=0.85):
+            # 这个弹窗盖在村庄上，按一下返回键能把弹窗和部落面板一起关掉
+            logger.info("联赛：上一场已结束、下一场还在准备，本轮跳过，返回村庄")
+            self.ctx.actions.back()
+            return True
+        logger.info("联赛：还在准备日（准备期弹窗），本轮跳过联赛进攻，下一轮再检查")
+        if state == GameState.CLAN_WAR_LEAGUE:
+            return self._leave_map(frame, stop_session=False)
+        if state == GameState.CLAN_WAR_RESULT:
+            return self._back_to_map(frame)
         return False
 
     # ---- 每日一次 ----
@@ -212,9 +235,9 @@ class ClanWarLeague(Feature):
         view = self.ctx.matcher.match(frame, self.VIEW_ON_MAP_BTN, threshold=0.90)
         if view:
             logger.info("联赛：点击弹窗里的“在地图上查看”")
-            for key in ("league_phase", "league_own_slot", "league_own_top",
-                        "league_own_px", "league_enemy_top", "league_enemy_px"):
-                flags.pop(key, None)
+            flags.pop("league_phase", None)
+            flags.pop("league_own_slot", None)
+            flags.pop("league_scrolls", None)
             self.ctx.actions.tap(*view.center)
             return True
 
@@ -222,13 +245,7 @@ class ClanWarLeague(Feature):
         if phase is None:
             # 刚打开面板：先点“我方战队”页签，开始找自己
             flags["league_phase"] = "own"
-            flags["league_own_scrolls"] = 0
-            for key in ("league_own_top", "league_own_px", "league_own_swiped",
-                        "league_own_strip", "league_own_up",
-                        "league_enemy_top", "league_enemy_px",
-                        "league_enemy_swiped", "league_enemy_strip",
-                        "league_enemy_up"):
-                flags.pop(key, None)
+            flags["league_scrolls"] = 0
             logger.info("联赛：面板已打开，点击“我方战队”页签")
             self.ctx.actions.tap(*self.OUR_TAB_POS)
             return True
@@ -239,181 +256,90 @@ class ClanWarLeague(Feature):
         return False
 
     def _find_own_slot(self, frame: np.ndarray) -> bool:
-        """我方战队页签：找到背景为绿色的自己那一行，算出自己是几号。
-
-        行号数字是游戏自带的画字，两位数经常被 OCR 读成个位（11 → 1、12 → 2），
-        只靠 OCR 会在“12~15 号”这种全是两位数的窗口里整体错一位。所以改成按
-        **行距几何**数：先把列表滚到最顶（1 号在最上面），再按“绿行离 1 号行
-        多少行”直接算序号，OCR 只用来兜底。
-        """
+        """我方战队页签：找到背景为绿色的自己那一行，读出序号。"""
         flags = self.ctx.flags
-        dy = self._measure_list_shift(frame, "own")
-
-        if not flags.get("league_own_top"):
-            if dy is not None and abs(dy) <= self.LIST_TOP_EPS:
-                flags["league_own_top"] = True
-                flags["league_own_px"] = 0.0
-                logger.info("联赛：我方成员列表已滚到顶，按行距数序号")
-            else:
-                ups = flags.get("league_own_up", 0) + 1
-                flags["league_own_up"] = ups
-                if ups > 8:
-                    flags["league_own_top"] = True
-                    flags["league_own_px"] = 0.0
-                    logger.warning("联赛：连滑 8 次列表没动静，按已到顶处理")
-            if not flags.get("league_own_top"):
-                return self._step_list(frame, "own", up=True)
-
         green = self._detect_green_row(frame)
         if green is not None:
-            cy = green[1] + green[3] // 2
-            slot = self._slot_at(frame, cy, self.OWN_ROW1_Y, "own")
+            slot = self._read_own_slot(frame, green)
             if slot is not None:
-                check = self._ocr_own_slot(frame, green)
-                if check is not None and check != slot:
-                    logger.info("联赛：按行距算出 %d 号，OCR 读作 %d 号（以行距为准）",
-                                slot, check)
                 flags["league_own_slot"] = slot
                 flags["league_phase"] = "enemy"
-                # 切页签后敌方列表要从头滚到顶，位移计数清零
-                for key in ("league_enemy_px", "league_enemy_top",
-                            "league_enemy_swiped", "league_enemy_strip",
-                            "league_enemy_up", "league_enemy_scrolls"):
-                    flags.pop(key, None)
+                flags["league_scrolls"] = 0
                 logger.info("联赛：我是 %d 号，切到“敌方战队”找对应目标", slot)
                 self.ctx.actions.tap(*self.ENEMY_TAB_POS)
                 return True
+            logger.info("联赛：找到绿行但读不出序号，继续滚动")
+        return self._scroll_list(frame)
 
-        scrolls = flags.get("league_own_scrolls", 0)
-        if scrolls >= self.LIST_SCROLL_MAX:
-            logger.warning("联赛：滚了 %d 屏仍没看到绿色高亮行，放弃", scrolls)
-            return self._leave_map(frame, stop_session=False)
-        flags["league_own_scrolls"] = scrolls + 1
-        return self._step_list(frame, "own", up=False)
+    def _read_own_slot(self, frame: np.ndarray,
+                       green: tuple[int, int, int, int]) -> int | None:
+        """绿行自己的序号：整列行号 OCR + 行距栅格拟合。
 
-    def _ocr_own_slot(self, frame: np.ndarray,
-                      green: tuple[int, int, int, int]) -> int | None:
-        """OCR 读绿行序号，只作为行距推算的旁证（两位数的十位经常读丢）。"""
+        两位数常被读丢十位（12 → 2），所以不直接信绿行那一格，而是把整列
+        行号一起认出来、用“相邻行号连续”的等差序列纠偏后再取绿行所在行的值。
+        """
         cy = green[1] + green[3] // 2
         rows = self._detect_row_numbers(frame)
-        if not rows:
-            return None
-        ocred = [(c, b, self._ocr_slot(frame, b)[0]) for c, b in rows]
-        slots = self._fit_slots(ocred)
-        if not slots:
-            return None
-        nearest = min(ocred, key=lambda r: abs(r[0] - cy))
-        return slots.get(nearest[0], nearest[2])
+        if rows:
+            ocred = [(c, b, self._ocr_slot(frame, b)[0]) for c, b in rows]
+            slots = self._fit_slots(ocred)
+            nearest = min(ocred, key=lambda r: abs(r[0] - cy))
+            if slots and abs(nearest[0] - cy) <= 40:
+                return slots.get(nearest[0])
+        return self._read_slot_at(frame, cy)
 
-    def _slot_at(self, frame: np.ndarray, cy: int, row1_y: float,
-                 sign: str) -> int | None:
-        """按“1 号行 y + 行距 + 已滚动像素”算某一行是几号。"""
-        flags = self.ctx.flags
-        pitch = self._pitch(frame, sign)
-        scroll_px = flags.get(f"league_{sign}_px", 0.0)
-        index = round((cy - row1_y + scroll_px) / pitch)
-        slot = index + 1
-        if not 1 <= slot <= 50:
-            logger.warning("联赛：行距推算序号超出范围（y=%d, 滚动=%.0f, 行距=%.1f）",
-                           cy, scroll_px, pitch)
-            return None
-        return slot
-
-    def _pitch(self, frame: np.ndarray, sign: str) -> float:
-        """行距：优先用当前帧行号框的间距，量不出来时用标定值。"""
-        if frame is not None:
-            rows = (self._detect_enemy_row_numbers(frame) if sign == "enemy"
-                    else self._detect_row_numbers(frame))
-            pitch = self._row_pitch(rows)
-            if pitch and 55 <= pitch <= 85:
-                return pitch
-        return self.ROW_PITCH
-
-    def _strip(self, frame: np.ndarray) -> np.ndarray:
-        y0, y1, x0, x1 = self.LIST_STRIP
-        return cv2.cvtColor(frame[y0:y1, x0:x1],
-                            cv2.COLOR_BGR2GRAY).astype(np.float32)
-
-    def _measure_list_shift(self, frame: np.ndarray, sign: str) -> float | None:
-        """量出上次滑动让列表滚了多少像素（正=内容上移=列表往下滚）。"""
-        flags = self.ctx.flags
-        key = f"league_{sign}_strip"
-        if not flags.get(f"league_{sign}_swiped"):
-            flags[key] = self._strip(frame)
-            return None
-        flags.pop(f"league_{sign}_swiped", None)
-        prev = flags.get(key)
-        cur = self._strip(frame)
-        flags[key] = cur
-        if prev is None or prev.shape != cur.shape:
-            return None
-        (_, dy), response = cv2.phaseCorrelate(prev, cur)
-        if response < 0.05:
-            return None
-        flags[f"league_{sign}_px"] = flags.get(f"league_{sign}_px", 0.0) - float(dy)
-        return float(dy)
-
-    def _step_list(self, frame: np.ndarray, sign: str, up: bool) -> bool:
-        """把成员列表滑一屏（up=True 往顶部翻），等下一帧再量位移。"""
+    def _scroll_list(self, frame: np.ndarray) -> bool:
+        """成员列表向下滚动，露出更靠下的成员。"""
         flags = self.ctx.flags
         now = time.time()
         if now - flags.get("league_scroll_at", 0.0) < 1.0:
             return True
+        scrolls = flags.get("league_scrolls", 0)
+        if scrolls >= self.LIST_SCROLL_MAX:
+            logger.warning("联赛：列表滚到底仍未找到目标，退出联赛")
+            return self._leave_map(frame, stop_session=False)
+        flags["league_scrolls"] = scrolls + 1
         flags["league_scroll_at"] = now
-        flags[f"league_{sign}_strip"] = self._strip(frame)
-        flags[f"league_{sign}_swiped"] = True
-        x0, y0, x1, y1 = self.LIST_SWIPE
-        if up:
-            x0, y0, x1, y1 = x1, y1, x0, y0
-        self.ctx.actions.swipe(x0, y0, x1, y1, self.SWIPE_DURATION)
+        x1, y1, x2, y2 = self.LIST_SWIPE
+        logger.info("联赛：向下滚动成员列表（%d/%d）", scrolls + 1,
+                    self.LIST_SCROLL_MAX)
+        self.ctx.actions.swipe(x1, y1, x2, y2, 0.4)
         return True
 
     def _find_enemy_row(self, frame: np.ndarray) -> bool:
-        """敌方战队页签：按同一个行距几何算出自己序号那一行，点开它。"""
+        """敌方战队页签：找到与自己序号相同的那一行，点开。"""
         flags = self.ctx.flags
         target = flags.get("league_own_slot")
         if target is None:
             # 没有自己序号（异常），退回我方页签重找
             flags["league_phase"] = "own"
-            flags.pop("league_own_top", None)
-            flags["league_own_scrolls"] = 0
+            flags["league_scrolls"] = 0
             self.ctx.actions.tap(*self.OUR_TAB_POS)
             return True
-
-        dy = self._measure_list_shift(frame, "enemy")
-        if not flags.get("league_enemy_top"):
-            if dy is not None and abs(dy) <= self.LIST_TOP_EPS:
-                flags["league_enemy_top"] = True
-                flags["league_enemy_px"] = 0.0
-                logger.info("联赛：敌方成员列表已滚到顶，按行距定位 %d 号", target)
-            else:
-                ups = flags.get("league_enemy_up", 0) + 1
-                flags["league_enemy_up"] = ups
-                if ups > 8:
-                    flags["league_enemy_top"] = True
-                    flags["league_enemy_px"] = 0.0
-                    logger.warning("联赛：连滑 8 次敌方列表没动静，按已到顶处理")
-            if not flags.get("league_enemy_top"):
-                return self._step_list(frame, "enemy", up=True)
-
         if time.time() - flags.get("league_scroll_at", 0.0) < 1.0:
             return True
 
-        pitch = self._pitch(frame, "enemy")
-        y = (self.ENEMY_ROW1_Y + (target - 1) * pitch
-             - flags.get("league_enemy_px", 0.0))
         rows = self._detect_enemy_row_numbers(frame)
-        if rows:
-            nearest = min(rows, key=lambda r: abs(r[0] - y))
-            if abs(nearest[0] - y) <= pitch / 2:
-                y = nearest[0]          # 吸附到真实行中心
-        if 100 <= y <= 555:
-            logger.info("联赛：敌方 %d 号行在 y=%.0f，点击该行", target, y)
-            self.ctx.actions.tap(self.ROW_TAP_X, y)
+        if not rows:
+            return self._scroll_list(frame)
+
+        # 顶部兜底：刚切到敌方页签（还没滚动），列表在顶部，第一行就是 1 号。
+        # 数字“1”常被 OCR 误认成 7，这里不用 OCR 直接点第一行。
+        if target == 1 and flags.get("league_scrolls", 0) == 0:
+            logger.info("联赛：敌方战队第一行就是 1 号，点击该行")
+            self.ctx.actions.tap(self.ROW_TAP_X, rows[0][0])
             return True
-        if y < 100:
-            return self._step_list(frame, "enemy", up=True)
-        return self._step_list(frame, "enemy", up=False)
+
+        # 序列拟合：可见行号必然连续（步长 1），用等差序列纠偏 OCR 偶发错误。
+        ocred = [(cy, box, self._ocr_row_slot(frame, box)) for cy, box in rows]
+        slots = self._fit_slots(ocred)
+        for cy, box, value in ocred:
+            slot = slots.get(cy) if slots is not None else value
+            if slot == target:
+                logger.info("联赛：敌方战队里找到 %d 号，点击该行", target)
+                self.ctx.actions.tap(self.ROW_TAP_X, cy)
+                return True
+        return self._scroll_list(frame)
 
     def _ocr_row_slot(self, frame: np.ndarray,
                       box: tuple[int, int, int, int]) -> int | None:
@@ -522,6 +448,16 @@ class ClanWarLeague(Feature):
             rows.append((cy, (self.ROW_X0 + x, self.ROW_Y0 + y, w, h)))
         rows.sort(key=lambda r: r[0])
         return rows
+
+    def _read_slot_at(self, frame: np.ndarray, cy: int) -> int | None:
+        """读 centerY 最接近 cy 的那一行号。"""
+        rows = self._detect_row_numbers(frame)
+        if not rows:
+            return None
+        best = min(rows, key=lambda r: abs(r[0] - cy))
+        if abs(best[0] - cy) > 40:
+            return None
+        return self._ocr_slot(frame, best[1])[0]
 
     def _ocr_slot(self, frame: np.ndarray,
                   box: tuple[int, int, int, int]

@@ -66,7 +66,7 @@ for path in sorted(glob.glob(os.path.join(SRC, 'OurTeam_*.png'))):
 
     detected = None
     if green is not None:
-        detected = league._ocr_own_slot(v, green)
+        detected = league._read_own_slot(v, green)
 
     ok = (detected == expect)
     items = []

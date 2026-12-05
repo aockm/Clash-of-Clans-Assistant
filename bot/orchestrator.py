@@ -664,6 +664,11 @@ class Orchestrator:
         if self._attack_unavailable(frame):
             return
         if state.name in ("UNKNOWN", "POPUP"):
+            # 联赛“准备日/战争已结束”弹窗会被判成 UNKNOWN，先让联赛模块接一手
+            # （它会把本轮联赛跳过并关掉弹窗），再走通用弹窗兜底
+            if self._league_not_started(frame):
+                self.league.run()
+                return
             # 升级面板/确认框切换期间会出现 UNKNOWN 帧，此时不要按弹窗兜底关闭
             if not self._upgrade_busy():
                 self.fallback_handler.on_enter(frame)
@@ -703,6 +708,12 @@ class Orchestrator:
                     break
             except NotImplementedError:
                 continue
+
+    def _league_not_started(self, frame) -> bool:
+        """联赛还没开打：地图顶栏“准备日”或“战争已结束”弹窗。"""
+        if self.ctx.matcher.match(frame, "league_prep_day", threshold=0.80):
+            return True
+        return bool(self.ctx.matcher.match(frame, "league_war_ended", threshold=0.85))
 
     def _guard_loading_stuck(self, frame) -> bool:
         """加载画面看护：进入战斗后会先白屏加载，正常几秒到几十秒就过去。
