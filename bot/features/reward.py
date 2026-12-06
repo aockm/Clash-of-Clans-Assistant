@@ -23,9 +23,14 @@ class RewardCollector(Feature):
     COLLECT = "star_bonus_collect_btn"
     # 奖励卡宽度不固定（战后宝箱卡 / 切号加载页卡），两种按钮各存一份模板
     CONTINUE = ("reward_card_continue_btn", "reward_continue_btn")
+    # 升大本点完确认后弹出的“在您升级之前……”提示：必须点“继续”才真正开始升级，
+    # 不点会一直挂在这里把后续流程卡死
+    NOTICE_CONTINUE = "upgrade_before_continue_btn"
 
     CHEST_THRESHOLD = 0.78
     BUTTON_THRESHOLD = 0.85
+    # 这个“继续”和普通绿色“确定”几乎一样（误匹配能到 0.82），单独收紧阈值
+    NOTICE_THRESHOLD = 0.92
     TAP_INTERVAL = 0.7      # 两次奖励点击的最小间隔
     TAP_LIMIT_SCALE = 2     # 点击上限 = reward_taps * 该倍数
 
@@ -72,6 +77,10 @@ class RewardCollector(Feature):
             m = self.ctx.matcher.match(frame, name, threshold=self.BUTTON_THRESHOLD)
             if m:
                 return "奖励继续" if name in self.CONTINUE else "胜利之星奖励", m.center
+        notice = self.ctx.matcher.match(frame, self.NOTICE_CONTINUE,
+                                        threshold=self.NOTICE_THRESHOLD)
+        if notice:
+            return "大本升级提示的继续", notice.center
         return None
 
     def _reset(self) -> None:

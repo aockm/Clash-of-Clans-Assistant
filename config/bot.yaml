@@ -88,7 +88,7 @@ accounts:
     - DuskAceOfHearts
     - DuskAceDiamond
     - DuskAceOfClubs
-  attacks_per_account: 1      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
+  attacks_per_account: 5      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
   reward_taps: 5              # 切号加载页出现宝箱奖励时连续点击次数
   th_cache_hours: 168         # 大本营等级缓存有效期（7 天），过期后重新识别
   loot_full_ratio: 0.95       # 资源条填充≥该比例视为资源已满
@@ -103,12 +103,12 @@ redis:                        # 账号状态（大本营等级/在建建筑完�
 
 schedule:                     # 定时启动：打完一轮后，等到下一个启动点再开下一轮
   enabled: true
-  interval_minutes: 90        # 启动点间隔（分钟），从 0 点起算
+  interval_minutes: 120        # 启动点间隔（分钟），从 0 点起算
   day_offset: true            # 启动点再偏移“当天日期 % 10”分钟，错开整点
 
 monitor:                      # 每日监控截图：过了 hour 之后，每个账号当天截一次完整村庄并上传 R2
   enabled: true
-  hour: 6                   # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
+  hour: 12                   # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
   output_dir: screenshots/monitor   # 本地落盘目录（上传用的就是这张原图）
 
 logging:

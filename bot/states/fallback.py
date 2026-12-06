@@ -21,8 +21,8 @@ class FallbackHandler(StateHandler):
     RESTART_WAIT = 30.0    # 重启后等待游戏加载的时长，期间不再次重启
     LEAGUE_LOAD_GRACE = 600.0  # 联赛点完“进攻”到进战场的加载窗口，期间不重启游戏
 
-    # 依次尝试：奖励/提示弹窗的“继续”
-    DISMISS_TEMPLATES = ("popup_continue_btn",)
+    # 依次尝试：奖励/提示弹窗的“继续”（含升大本确认后那张“在您升级之前……”提示）
+    DISMISS_TEMPLATES = ("popup_continue_btn", "upgrade_before_continue_btn")
 
     def __init__(self, ctx) -> None:
         super().__init__(ctx)

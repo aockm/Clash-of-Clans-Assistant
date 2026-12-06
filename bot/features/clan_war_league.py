@@ -219,6 +219,9 @@ class ClanWarLeague(Feature):
         hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
         if hsv[:, :, 1].mean() < 40:
             logger.info("联赛：进攻按钮为灰色，今日次数已用完，回营")
+            # 灰色说明游戏里今天的进攻次数已经用掉（可能是本次运行之前打的），
+            # 顺手补记一笔，免得每轮都重新进来确认一遍
+            self._mark_today_done()
             self._leave_map(frame, stop_session=False)
         else:
             logger.info("联赛：点击信息卡片里的“进攻”")
@@ -246,6 +249,7 @@ class ClanWarLeague(Feature):
             # 刚打开面板：先点“我方战队”页签，开始找自己
             flags["league_phase"] = "own"
             flags["league_scrolls"] = 0
+            flags.pop("league_own_read_fails", None)
             logger.info("联赛：面板已打开，点击“我方战队”页签")
             self.ctx.actions.tap(*self.OUR_TAB_POS)
             return True
@@ -265,10 +269,16 @@ class ClanWarLeague(Feature):
                 flags["league_own_slot"] = slot
                 flags["league_phase"] = "enemy"
                 flags["league_scrolls"] = 0
+                flags.pop("league_own_read_fails", None)
                 logger.info("联赛：我是 %d 号，切到“敌方战队”找对应目标", slot)
                 self.ctx.actions.tap(*self.ENEMY_TAB_POS)
                 return True
-            logger.info("联赛：找到绿行但读不出序号，继续滚动")
+            fails = flags.get("league_own_read_fails", 0) + 1
+            flags["league_own_read_fails"] = fails
+            if fails >= 6:
+                logger.warning("联赛：绿行连续 %d 次读不出序号，本轮放弃联赛", fails)
+                return self._leave_map(frame, stop_session=False)
+            logger.info("联赛：找到绿行但读不出序号（第 %d 次），继续滚动", fails)
         return self._scroll_list(frame)
 
     def _read_own_slot(self, frame: np.ndarray,
@@ -278,23 +288,38 @@ class ClanWarLeague(Feature):
         游戏画字的两位数经常被整段读丢十位（12 → 2）。这行的数字是白字黑描边、
         底色是绿色高亮，所以先按亮色连通块数出“这行到底几位数”，位数对不上
         就把读丢的十位补回来，不再去猜整列行号。
+        绿行贴着面板上下边缘时数字会被裁掉一截，所以换几种裁剪各认一次。
         """
         x, y, w, h = green
         cy = y + h // 2
-        crop = frame[max(0, cy - 14):cy + 14, x + 2:x + 52]
-        if crop.size == 0:
-            return None
-        value, _ = self._vote_digits(crop)
-        if value is None:
-            return self._read_slot_at(frame, cy)
-        count = self._digit_count(crop)
-        if count > len(str(value)):
-            tens = self._leading_digit(crop)
-            if tens:
-                value = int(f"{tens}{value:0{count - 1}d}")
-        if not 1 <= value <= 50:
-            return None
-        return value
+        for dx0, dx1, dy, shift in ((2, 52, 14, 0), (2, 60, 16, -4),
+                                    (2, 60, 16, 4), (-10, 66, 18, 0)):
+            top = max(0, cy + shift - dy)
+            crop = frame[top:cy + shift + dy, max(0, x + dx0):x + dx1]
+            if crop.size == 0:
+                continue
+            value, _ = self._vote_digits(crop)
+            if value is None:
+                continue
+            count = self._digit_count(crop)
+            if count > len(str(value)):
+                tens = self._leading_digit(crop)
+                if tens:
+                    value = int(f"{tens}{value:0{count - 1}d}")
+            if 1 <= value <= 50:
+                return value
+        return self._read_column_slot(frame, cy)
+
+    def _read_column_slot(self, frame: np.ndarray, cy: int) -> int | None:
+        """兜底：整列行号 + 等差序列拟合，再取最接近绿行的那一行。"""
+        rows = self._detect_row_numbers(frame)
+        if rows:
+            ocred = [(c, b, self._ocr_slot(frame, b)[0]) for c, b in rows]
+            slots = self._fit_slots(ocred)
+            nearest = min(ocred, key=lambda r: abs(r[0] - cy))
+            if slots and abs(nearest[0] - cy) <= 40:
+                return slots.get(nearest[0])
+        return self._read_slot_at(frame, cy)
 
     @staticmethod
     def _digit_mask(crop: np.ndarray) -> np.ndarray:
@@ -664,6 +689,8 @@ class ClanWarLeague(Feature):
             flags["league_army_since"] = time.time()
             logger.info("联赛：确认进攻，进入部署")
             self.ctx.actions.tap(*m.center)
+            # 进攻次数在确认这一刻就扣掉了，立刻记账，避免战斗后流程被打断漏记
+            self._mark_today_done()
             return True
         return False
 

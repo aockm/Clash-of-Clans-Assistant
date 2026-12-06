@@ -155,8 +155,8 @@ class AccountStore:
         key = f"{self._prefix}:league:{day}"
         try:
             self._redis.sadd(key, name)
-            # 联赛是每月一次的活动，留 40 天足够覆盖整月
-            self._redis.expire(key, 40 * 86400)
+            # 只用来判“今天是否已打过”，留 3 天足够，过期自动清掉
+            self._redis.expire(key, 3 * 86400)
         except Exception:
             logger.exception("写入联赛记录失败：%s", name)
 
