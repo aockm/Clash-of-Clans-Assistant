@@ -26,10 +26,13 @@ deploy:
   card_slot_start: [250, 518] # 底部首个兵种卡牌中心（视频坐标）
   card_slot_pitch: 81         # 相邻卡牌中心间距
   card_slot_count: 11         # 卡槽总数
+  spell_slot_start: 7         # 无英雄账号（低本）时法术起始槽的兜底（0-based）
   boundary_margin: 40         # 红区外扩距离，部署点落在红区外
   max_rounds: 8               # 每个兵种最多投放轮次（每轮把所有边界点各点一次）
   map_bottom: 365             # 卡牌栏起始 y，边界线低于此值会被遮挡
   max_recenter: 3             # 底部边界被遮挡时，最多向下拖动地图的次数
+  spell_target_count: 6       # 每张法术卡的散点落点数量
+  spell_inner_ratio: 0.6      # 落点从红区边界向基地中心收缩的比例（0~1）
 
 clan_war:
   enabled: false                # 开启后主村庄优先走部落战流程（取代常规搜对手）
@@ -108,7 +111,7 @@ schedule:                     # 定时启动：打完一轮后，等到下一个
 
 monitor:                      # 每日监控截图：过了 hour 之后，每个账号当天截一次完整村庄并上传 R2
   enabled: true
-  hour: 12                   # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
+  hour: 6                   # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
   output_dir: screenshots/monitor   # 本地落盘目录（上传用的就是这张原图）
 
 logging:

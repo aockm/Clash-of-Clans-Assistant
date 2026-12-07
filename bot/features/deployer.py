@@ -6,7 +6,8 @@ import numpy as np
 
 from bot.features.base import Feature
 from bot.states.base import GameState
-from bot.vision.card_reader import card_present, occupied_cards
+from bot.vision.card_reader import (card_kind, card_present, occupied_cards,
+                                     slot_center)
 
 logger = logging.getLogger(__name__)
 
@@ -59,17 +60,30 @@ class Deployer(Feature):
         if base_center:
             self.ctx.flags["base_center"] = base_center
 
-        cards = occupied_cards(frame, cfg)
-        if not cards:
+        kinds = self._classify_cards(frame, cfg)
+        if not kinds:
             logger.warning("没有可用兵种卡牌，卡槽蓝底占用：%s",
                            self._slot_report(frame, cfg))
             return False
 
-        logger.info("开始部署：兵种 %d 张 %s，边界点 %d 个", len(cards), cards,
-                    len(points))
-        for center in cards:
+        troops, heroes, spells = self._split_kinds(kinds, cfg)
+        logger.info("开始部署：兵种 %d 槽、英雄 %d 槽、法术 %d 槽，边界点 %d 个",
+                    len(troops), len(heroes), len(spells), len(points))
+
+        # 兵种：选卡后沿红区外沿连点，卡牌耗尽自动切下一张
+        for i in troops:
+            center = slot_center(cfg, i)
             self.ctx.actions.tap(*center)
             self._tap_until_empty(center, points, cfg.max_rounds)
+
+        # 英雄：每张只部署一次（英雄不会“耗尽”，卡槽会一直保留）
+        for i in heroes:
+            center = slot_center(cfg, i)
+            self.ctx.actions.tap(*center)
+            self.ctx.actions.tap(*points[0])
+
+        # 法术：丢在基地内部散点，而不是和兵种一样铺边界
+        self._deploy_spells(spells, cfg, base_center, points)
 
         self.ctx.flags["attack_accepted"] = False
         self.ctx.flags.pop("deploy_skip_logged", None)
@@ -97,6 +111,67 @@ class Deployer(Feature):
             blue = cv2.inRange(roi, CARD_BLUE_LOWER, CARD_BLUE_UPPER)
             items.append(f"{i}:{cx},{cy}={cv2.countNonZero(blue) / blue.size:.2f}")
         return " ".join(items)
+
+    def _classify_cards(self, frame: np.ndarray, cfg) -> dict[int, str]:
+        """逐个卡槽识别类型，返回 {下标: 'count'|'hero'}（空槽不收录）。
+
+        不再依赖固定的英雄槽位：兵种/法术顶部有“×N”白字，英雄卡没有，
+        据此动态区分，兼容不同账号英雄数量不同的卡牌栏。
+        """
+        kinds: dict[int, str] = {}
+        for i in range(cfg.card_slot_count):
+            kind = card_kind(frame, slot_center(cfg, i))
+            if kind != "empty":
+                kinds[i] = kind
+        return kinds
+
+    @staticmethod
+    def _split_kinds(kinds: dict[int, str], cfg
+                     ) -> tuple[list[int], list[int], list[int]]:
+        """把识别结果拆成兵种 / 英雄 / 法术三类下标。
+
+        卡牌栏固定为：兵种 → 英雄 → 法术。法术在英雄右侧，兵种在英雄左侧；
+        无英雄（低本）时法术仍是最右端，用配置的法术起始槽兜底。
+        """
+        heroes = [i for i, k in kinds.items() if k == "hero"]
+        count = [i for i, k in kinds.items() if k == "count"]
+        if heroes:
+            last_hero = max(heroes)
+            troops = [i for i in count if i < last_hero]
+            spells = [i for i in count if i > last_hero]
+        else:
+            troops = [i for i in count if i < cfg.spell_slot_start]
+            spells = [i for i in count if i >= cfg.spell_slot_start]
+        return troops, heroes, spells
+
+    def _deploy_spells(self, slots: list[int], cfg, base_center,
+                       points: list[tuple[int, int]]) -> None:
+        """法术丢在基地内部散点，而非边界外沿（否则会空放）。
+
+        以红区边界点为基准向基地中心收缩，得到一圈内侧散点；
+        每张法术卡选定后沿这些散点连点直到该卡耗尽。
+        """
+        if not slots:
+            return
+        targets = self._spell_targets(base_center, points, cfg)
+        logger.info("部署法术 %d 张，散点 %d 个", len(slots), len(targets))
+        for i in slots:
+            center = slot_center(cfg, i)
+            self.ctx.actions.tap(*center)
+            self._tap_until_empty(center, targets, cfg.max_rounds)
+
+    @staticmethod
+    def _spell_targets(base_center, points: list[tuple[int, int]],
+                       cfg) -> list[tuple[int, int]]:
+        """生成基地内部散点：边界点均匀抽样后向中心收缩。"""
+        if not base_center:
+            return points[:cfg.spell_target_count]
+        step = max(1, len(points) // cfg.spell_target_count)
+        sampled = points[::step][:cfg.spell_target_count]
+        cx, cy = base_center
+        return [(int(cx + (px - cx) * cfg.spell_inner_ratio),
+                 int(cy + (py - cy) * cfg.spell_inner_ratio))
+                for px, py in sampled]
 
     def _zoom_out(self, frame: np.ndarray) -> np.ndarray:
         """进入敌方村庄先双指捏合缩小地图，确保整个村庄可见再做部署。

@@ -53,10 +53,13 @@ class DeployConfig:
     card_slot_start: tuple[int, int] = (250, 518)
     card_slot_pitch: int = 81
     card_slot_count: int = 11
+    spell_slot_start: int = 7    # 无英雄账号（低本）时法术起始槽的兜底（0-based）
     boundary_margin: int = 40
     max_rounds: int = 4
     map_bottom: int = 365
     max_recenter: int = 3
+    spell_target_count: int = 6      # 每张法术卡的散点落点数量
+    spell_inner_ratio: float = 0.6   # 落点从红区边界向基地中心收缩的比例（0~1）
 
 
 @dataclass

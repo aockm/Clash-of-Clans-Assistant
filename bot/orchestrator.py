@@ -80,11 +80,12 @@ class Orchestrator:
     """主调度器：装配各层，驱动 感知→分类→决策→执行 主循环。"""
 
     HOME_BTN = (64, 520)   # 搜索页左下角“回营”按钮（视频坐标）
+    DESTROYED_BASE_TIP = "destroyed_base_dialog"  # “此战争基地已经被摧毁”确认弹窗
+    DESTROYED_CONFIRM_BTN = "popup_confirm_btn"   # 该弹窗里的绿色“确定”按钮
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
     LOOT_FULL_WAR_WAIT = 120.0    # 资源满了但还有联赛/部落战要打时，最多为它们等多久
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
     LOADING_TIMEOUT = 600.0       # 加载卡住超过该时长（秒）就重启游戏（联赛点进攻到进战场要留足 10 分钟）
-    MONITOR_WINDOW_HOURS = 6      # 监控截图窗口：monitor.hour 起往后这么久内补截都算当天的
 
     def __init__(self, config: Config) -> None:
         level = logging.DEBUG if config.debug else config.log_level
@@ -354,6 +355,9 @@ class Orchestrator:
             # 每次切号后都主动读一次在建建筑：资源已满时主循环会提前返回，
             # 不在这里读就会一直沿用上一轮的陈旧数据
             workers = self.upgrader.refresh_building_state()
+            # 切号后已回到主村庄，顺手把今天的监控图截了。
+            # 相比收工前集中切号补截，这里账号本来就在前台，时机更稳、不会漏。
+            self._capture_monitor(name)
             # 资源满了又闲着工人：先把资源砸进城墙，别让这个号干等
             self._dump_walls_if_needed(name, workers)
 
@@ -418,11 +422,15 @@ class Orchestrator:
             store.mark_wall_done(day, name)
 
     def _in_monitor_window(self) -> bool:
-        """是否到了当天的监控截图时间（monitor.hour 起，往后 MONITOR_WINDOW_HOURS 小时）。"""
+        """是否到了当天的监控截图时间。
+
+        只要求已过 monitor.hour，不再限制“之后几小时内”：启动点有偏移、一轮跑超时
+        都可能错过原来的 6 小时窗口，导致整天截不到图。放宽到“过了点就能截”，
+        反正每个账号每天只截一次（靠 monitor_done 判断）。
+        """
         now = time.localtime()
         minutes = now.tm_hour * 60 + now.tm_min
-        start = self.config.monitor.hour * 60
-        return start <= minutes < start + self.MONITOR_WINDOW_HOURS * 60
+        return minutes >= self.config.monitor.hour * 60
 
     def _capture_monitor_pending(self, current: str | None = None) -> None:
         """本轮收工前，把今天还没截过的账号逐个截一张完整村庄图。
@@ -663,6 +671,9 @@ class Orchestrator:
         # 所以放在状态分发之前、所有状态下都检查
         if self._attack_unavailable(frame):
             return
+        # 联赛/部落战点“进攻”时目标基地已被摧毁会弹确认框，这里统一点“确定”
+        if self._confirm_destroyed_base(frame):
+            return
         if state.name in ("UNKNOWN", "POPUP"):
             # 联赛“准备日/战争已结束”弹窗会被判成 UNKNOWN，先让联赛模块接一手
             # （它会把本轮联赛跳过并关掉弹窗），再走通用弹窗兜底
@@ -751,6 +762,29 @@ class Orchestrator:
                     "battle_zoomed", "battle_history", "battle_started_at",
                     "next_attempts", "last_sample", "base_center"):
             self.ctx.flags.pop(key, None)
+
+    def _confirm_destroyed_base(self, frame) -> bool:
+        """联赛/部落战进攻“已被摧毁”的基地：游戏先弹确认框，点“确定”继续进攻。
+
+        这个弹窗不属于任何功能模块的状态流（分类器认不出会落到 UNKNOWN，
+        被兜底逻辑当异常弹窗处理甚至重启游戏），所以在状态分发前统一接管。
+        """
+        if not self.ctx.matcher.match(frame, self.DESTROYED_BASE_TIP, threshold=0.85):
+            return False
+        now = time.time()
+        flags = self.ctx.flags
+        if now - flags.get("destroyed_confirm_at", 0.0) < 2.0:
+            return True
+        btn = self.ctx.matcher.match(frame, self.DESTROYED_CONFIRM_BTN, threshold=0.90)
+        if btn is None:
+            # 个别入口弹窗的绿色按钮是“进攻”样式（与配兵页确认框相同模板）
+            btn = self.ctx.matcher.match(frame, "clan_war_confirm_btn", threshold=0.95)
+        if btn is None:
+            return True
+        flags["destroyed_confirm_at"] = now
+        logger.info("确认进攻：该战争基地已被摧毁，点击弹窗“确定”继续进攻")
+        self.ctx.actions.tap(*btn.center)
+        return True
 
     def _attack_unavailable(self, frame) -> bool:
         """搜索页提示“暂时无法攻击此村庄”：点回营退出搜索，本号到此为止，换下一个号。
