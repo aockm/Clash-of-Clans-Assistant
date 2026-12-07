@@ -487,7 +487,8 @@ class Orchestrator:
         if store is not None and store.monitor_done(day, name, idx):
             logger.debug("账号 %s 今天 %d 点的监控截图已截过", name, hour)
             return
-        suffix = f"-{hour:02d}"
+        # suffix = f"-{hour:02d}"
+        suffix = ''
         self._save_monitor_shot(name, f"main-village{suffix}", self._grab_frame())
         frame = self.upgrader.open_building_list()
         if frame is None:
