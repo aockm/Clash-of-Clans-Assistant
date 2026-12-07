@@ -82,6 +82,10 @@ class Orchestrator:
     HOME_BTN = (64, 520)   # 搜索页左下角“回营”按钮（视频坐标）
     DESTROYED_BASE_TIP = "destroyed_base_dialog"  # “此战争基地已经被摧毁”确认弹窗
     DESTROYED_CONFIRM_BTN = "popup_confirm_btn"   # 该弹窗里的绿色“确定”按钮
+    CONN_LOST_DIALOG = "connection_lost_dialog"   # “连接中断”弹窗
+    CONN_RETRY_BTN = "connection_retry_btn"       # 弹窗里的“重试”
+    CONN_RETRY_LIMIT = 3          # 连续点“重试”这么多次仍连不上，就强杀重进游戏
+    CONN_RETRY_COOLDOWN = 6.0     # 两次点“重试”的最小间隔（留时间重连）
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
     LOOT_FULL_WAR_WAIT = 120.0    # 资源满了但还有联赛/部落战要打时，最多为它们等多久
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
@@ -666,6 +670,9 @@ class Orchestrator:
         # 加载卡死看护：战斗加载画面长时间不变就重启游戏，否则整轮卡在这里
         if self._guard_loading_stuck(frame):
             return
+        # “连接中断”弹窗会盖在任意画面上，先处理，否则状态机会当成异常帧空转
+        if self._handle_connection_lost(frame):
+            return
         state = self.ctx.classifier.classify(frame).state
         self._save_debug_frame(frame, state)
         if state != self._last_state:
@@ -737,6 +744,40 @@ class Orchestrator:
         if self.ctx.matcher.match(frame, "league_prep_day", threshold=0.80):
             return True
         return bool(self.ctx.matcher.match(frame, "league_war_ended", threshold=0.85))
+
+    def _handle_connection_lost(self, frame) -> bool:
+        """“连接中断”弹窗：先点“重试”，连续重试仍失败就强杀重进游戏。
+
+        这个弹窗可能盖在任何画面上（战斗、村庄、联赛地图），分类器认不出来，
+        会在状态机里空转整轮，所以放在分发前统一接管。
+        """
+        now = time.time()
+        flags = self.ctx.flags
+        if not self.ctx.matcher.match(frame, self.CONN_LOST_DIALOG,
+                                      threshold=0.80):
+            # 弹窗消失后留一段静默期再清计数，避免重连加载的那几秒把次数清零
+            if now - flags.get("conn_retry_at", 0.0) > 60.0:
+                flags.pop("conn_lost_count", None)
+            return False
+        if now - flags.get("conn_retry_at", 0.0) < self.CONN_RETRY_COOLDOWN:
+            return True
+        count = flags.get("conn_lost_count", 0) + 1
+        if count > self.CONN_RETRY_LIMIT:
+            logger.warning("连接中断重试 %d 次仍未恢复，强杀重进游戏",
+                           self.CONN_RETRY_LIMIT)
+            flags.pop("conn_lost_count", None)
+            flags.pop("conn_retry_at", None)
+            self._restart_game()
+            return True
+        flags["conn_lost_count"] = count
+        flags["conn_retry_at"] = now
+        btn = self.ctx.matcher.match(frame, self.CONN_RETRY_BTN, threshold=0.80)
+        if btn is None:
+            logger.info("连接中断，等画面刷新后再找“重试”按钮")
+            return True
+        logger.info("连接中断，点击“重试”（第 %d 次）", count)
+        self.ctx.actions.tap(*btn.center)
+        return True
 
     def _guard_loading_stuck(self, frame) -> bool:
         """加载画面看护：进入战斗后会先白屏加载，正常几秒到几十秒就过去。
