@@ -22,7 +22,7 @@ class AccountStore:
         self._prefix = cfg.prefix
         self._redis = None
         self._mem: dict[str, dict[str, str]] = {}
-        self._monitor_mem: set[tuple[str, str]] = set()
+        self._monitor_mem: set[tuple[str, int, str]] = set()
         self._league_mem: set[tuple[str, str]] = set()
         self._wall_mem: set[tuple[str, str]] = set()
         if not cfg.enabled:
@@ -116,21 +116,21 @@ class AccountStore:
             return False, "有建筑已完成，可升级"
         return True, "资源已满且无可升级建筑，等待建筑完成"
 
-    def monitor_done(self, day: str, name: str) -> bool:
-        """该账号当天的监控截图是否已经截过。"""
+    def monitor_done(self, day: str, name: str, slot: int) -> bool:
+        """该账号当天第 slot 个时段的监控截图是否已经截过。"""
         try:
             if self._redis:
                 return bool(self._redis.sismember(
-                    f"{self._prefix}:monitor:{day}", name))
+                    f"{self._prefix}:monitor:{day}:{slot}", name))
         except Exception:
             logger.exception("读取监控截图记录失败：%s", name)
-        return (day, name) in self._monitor_mem
+        return (day, slot, name) in self._monitor_mem
 
-    def mark_monitor_done(self, day: str, name: str) -> None:
-        self._monitor_mem.add((day, name))
+    def mark_monitor_done(self, day: str, name: str, slot: int) -> None:
+        self._monitor_mem.add((day, slot, name))
         if not self._redis:
             return
-        key = f"{self._prefix}:monitor:{day}"
+        key = f"{self._prefix}:monitor:{day}:{slot}"
         try:
             self._redis.sadd(key, name)
             self._redis.expire(key, 7 * 86400)   # 记录留一周，够了

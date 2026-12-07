@@ -109,9 +109,9 @@ schedule:                     # 定时启动：打完一轮后，等到下一个
   interval_minutes: 120        # 启动点间隔（分钟），从 0 点起算
   day_offset: true            # 启动点再偏移“当天日期 % 10”分钟，错开整点
 
-monitor:                      # 每日监控截图：过了 hour 之后，每个账号当天截一次完整村庄并上传 R2
+monitor:                      # 每日监控截图：到达下面每个时点后，每个账号各截一次并上传
   enabled: true
-  hour: 6                   # 到点后的 6 小时内都能补截（不要求整点那一轮，启动点有偏移）
+  hours: [6, 12, 18]        # 每天截三次：6 点、12 点、18 点之后各截一次（过了点就能补，不要求整点）
   output_dir: screenshots/monitor   # 本地落盘目录（上传用的就是这张原图）
 
 logging:

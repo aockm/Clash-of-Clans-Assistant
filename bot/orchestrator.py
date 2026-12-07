@@ -421,19 +421,24 @@ class Orchestrator:
         if store is not None:
             store.mark_wall_done(day, name)
 
-    def _in_monitor_window(self) -> bool:
-        """是否到了当天的监控截图时间。
+    def _monitor_slot(self) -> tuple[int, int] | None:
+        """当前该截哪个时段：返回 (时段序号, 时段小时)，第一个时段还没到返回 None。
 
-        只要求已过 monitor.hour，不再限制“之后几小时内”：启动点有偏移、一轮跑超时
-        都可能错过原来的 6 小时窗口，导致整天截不到图。放宽到“过了点就能截”，
-        反正每个账号每天只截一次（靠 monitor_done 判断）。
+        只要求“过了某个时点”，不限制窗口宽度：启动点有偏移、一轮跑超时都可能
+        错过，放宽后只要还在跑就能补上当前时段的图。每个账号每个时段只截一次
+        （靠 monitor_done 按时段去重）。
         """
         now = time.localtime()
         minutes = now.tm_hour * 60 + now.tm_min
-        return minutes >= self.config.monitor.hour * 60
+        hours = self.config.monitor.hours
+        passed = [i for i, h in enumerate(hours) if minutes >= h * 60]
+        if not passed:
+            return None
+        idx = max(passed)
+        return idx, hours[idx]
 
     def _capture_monitor_pending(self, current: str | None = None) -> None:
-        """本轮收工前，把今天还没截过的账号逐个截一张完整村庄图。
+        """本轮收工前，把当前时段还没截过的账号逐个补截。
 
         刚跑完的账号（current）还在前台，直接截；其它账号切过去再截。
         """
@@ -441,14 +446,15 @@ class Orchestrator:
         accounts = self.config.accounts
         if not cfg.enabled or not accounts.enabled or not accounts.names:
             return
-        if not self._in_monitor_window():
+        slot = self._monitor_slot()
+        if slot is None:
             return
         store = self.ctx.store
         day = time.strftime("%Y-%m-%d")
         pending = [n for n in accounts.names
-                   if store is None or not store.monitor_done(day, n)]
+                   if store is None or not store.monitor_done(day, n, slot[0])]
         if not pending:
-            logger.debug("今天的监控截图都截过了")
+            logger.debug("这个时段的监控截图都截过了")
             return
         logger.info("本轮结束前补截监控图：%s", "、".join(pending))
         for name in pending:
@@ -461,33 +467,38 @@ class Orchestrator:
             self._capture_monitor(name)
 
     def _capture_monitor(self, name: str) -> None:
-        """给账号截两张图并上传，每个账号每天只截一次。
+        """给账号截两张图并上传，每天按 monitor.hours 的时点各截一次（默认 3 次）。
 
-        1. main-village.png：主村庄画面（不打开建筑列表）
-        2. building.png    ：打开建筑列表后的画面
+        1. main-village-{时}.png：主村庄画面（不打开建筑列表）
+        2. building-{时}.png    ：打开建筑列表后的画面
 
         不按“整点那一轮”判断：启动点本身有偏移（day_offset），上一轮跑超时还会
-        整个跳过某个启动点。只要在 monitor.hour 之后的窗口内、且这个账号今天还
-        没截过，就在本轮收工前补截。
+        整个跳过某个启动点。只要当前时段还没给这个账号截过就补截，文件名带上
+        时段小时（如 main-village-12.png），三个时段的图互不覆盖。
         """
-        if not self.config.monitor.enabled or not self._in_monitor_window():
+        if not self.config.monitor.enabled:
             return
+        slot = self._monitor_slot()
+        if slot is None:
+            return
+        idx, hour = slot
         day = time.strftime("%Y-%m-%d")
         store = self.ctx.store
-        if store is not None and store.monitor_done(day, name):
-            logger.debug("账号 %s 今天的监控截图已截过", name)
+        if store is not None and store.monitor_done(day, name, idx):
+            logger.debug("账号 %s 今天 %d 点的监控截图已截过", name, hour)
             return
-        self._save_monitor_shot(name, "main-village", self._grab_frame())
+        suffix = f"-{hour:02d}"
+        self._save_monitor_shot(name, f"main-village{suffix}", self._grab_frame())
         frame = self.upgrader.open_building_list()
         if frame is None:
             logger.warning("账号 %s 建筑列表没打开，跳过 building 截图", name)
         else:
             try:
-                self._save_monitor_shot(name, "building", frame)
+                self._save_monitor_shot(name, f"building{suffix}", frame)
             finally:
                 self.upgrader.close_building_list()
         if store is not None:
-            store.mark_monitor_done(day, name)
+            store.mark_monitor_done(day, name, idx)
 
     def _save_monitor_shot(self, name: str, filename: str, frame) -> None:
         """截一张原生分辨率图、打时间戳，存本地并上传到 {账号}/{文件名}.png。"""

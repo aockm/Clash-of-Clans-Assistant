@@ -147,7 +147,7 @@ class ScheduleConfig:
 @dataclass
 class MonitorConfig:
     enabled: bool = True
-    hour: int = 6                     # 每天这个小时启动的那一轮跑完后，给每个账号截一张村庄图
+    hours: list[int] = field(default_factory=lambda: [6, 12, 18])  # 每天这几个时点后各截一次
     output_dir: str = "screenshots/monitor"   # 截图落盘目录（上传用的就是这张）
 
 
