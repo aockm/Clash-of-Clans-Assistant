@@ -23,6 +23,7 @@ from bot.features.deployer import Deployer
 from bot.features.finisher import Finisher
 from bot.features.reward import RewardCollector
 from bot.features.upgrader import Upgrader
+from bot.notifier import EmailNotifier
 from bot.run_log import append_round_log, start_run_log
 from bot.safety.randomizer import SafeActions
 from bot.safety.session_control import SessionControl
@@ -74,6 +75,7 @@ class GameContext:
     store: AccountStore | None = None      # 账号状态存储（Redis）
     account_name: str | None = None        # 当前登录账号名
     session: Any = None                    # 当前会话控制（特性里提前收工用）
+    notifier: Any = None                   # 异常告警（EmailNotifier）
 
 
 class Orchestrator:
@@ -84,8 +86,10 @@ class Orchestrator:
     DESTROYED_CONFIRM_BTN = "popup_confirm_btn"   # 该弹窗里的绿色“确定”按钮
     CONN_LOST_DIALOG = "connection_lost_dialog"   # “连接中断”弹窗
     CONN_RETRY_BTN = "connection_retry_btn"       # 弹窗里的“重试”
+    HERO_HINT_BUBBLE = "hero_hint_bubble"         # 英雄引导对话气泡
     CONN_RETRY_LIMIT = 3          # 连续点“重试”这么多次仍连不上，就强杀重进游戏
     CONN_RETRY_COOLDOWN = 6.0     # 两次点“重试”的最小间隔（留时间重连）
+    UNKNOWN_WARN_INTERVAL = 10.0  # 画面持续无法识别时，每隔这么久打一条 warning
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
     LOOT_FULL_WAR_WAIT = 120.0    # 资源满了但还有联赛/部落战要打时，最多为它们等多久
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
@@ -108,6 +112,8 @@ class Orchestrator:
         logger.debug("配置：%r", config)
         self._last_state = None
         self._last_state_log_at = 0.0
+        self._unknown_since: float | None = None
+        self._unknown_warn_at = 0.0
 
         frames = FrameBuffer(config.device.frame_buffer_size)
         adb = AdbManager(config.device.serial)
@@ -126,6 +132,8 @@ class Orchestrator:
             navigator=Navigator(), actions=actions,
             store=AccountStore(config.redis),
         )
+        self.notifier = EmailNotifier(config.email)
+        self.ctx.notifier = self.notifier
         self.loot_meter = LootMeter()
 
         self.scrcpy = ScrcpySession(config.device.serial,
@@ -649,9 +657,19 @@ class Orchestrator:
                     self.mapper.video_size, self.mapper.device_size)
 
     def _upgrade_busy(self) -> bool:
-        """升级流程进行中（等待列表/确认框）时，避免兜底逻辑干预。"""
-        return any(self.ctx.flags.get(k) for k in
-                   ("upgrade_menu_at", "upgrade_await_at", "upgrade_done"))
+        """升级流程进行中（等待列表/确认框）时，避免兜底逻辑干预。
+
+        三个标志都是时间戳，且只在主村庄状态下由 upgrader 推进；如果列表
+        实际没打开、画面又认不出状态（UNKNOWN），标志会一直挂着把兜底逻辑
+        也挡住，整轮就卡死在 UNKNOWN。所以只在一个等待窗口内算“忙”，
+        过期后放行兜底，让它把面板关掉、回到可识别的主村庄。
+        """
+        now = time.time()
+        cfg = self.config.upgrade
+        window = max(cfg.panel_timeout, cfg.confirm_timeout) + 2.0
+        return any(now - (self.ctx.flags.get(k) or 0.0) <= window
+                   for k in ("upgrade_menu_at", "upgrade_await_at",
+                             "upgrade_done"))
 
     def _flags_brief(self) -> str:
         """关键流程标志的快照，日志里用来还原“为什么没下兵/没开打”。"""
@@ -693,6 +711,9 @@ class Orchestrator:
         # 联赛/部落战点“进攻”时目标基地已被摧毁会弹确认框，这里统一点“确定”
         if self._confirm_destroyed_base(frame):
             return
+        # 英雄引导对话气泡会压住主村庄的“进攻”按钮，点一下推进/关闭
+        if self._dismiss_hero_hint(frame):
+            return
         if state.name in ("UNKNOWN", "POPUP"):
             # 联赛“准备日/战争已结束”弹窗会被判成 UNKNOWN，先让联赛模块接一手
             # （它会把本轮联赛跳过并关掉弹窗），再走通用弹窗兜底
@@ -702,7 +723,9 @@ class Orchestrator:
             # 升级面板/确认框切换期间会出现 UNKNOWN 帧，此时不要按弹窗兜底关闭
             if not self._upgrade_busy():
                 self.fallback_handler.on_enter(frame)
+            self._warn_unknown_stuck(frame)
             return
+        self._unknown_since = None
         self.fallback_handler.reset()
         loot_full = False
         if state == GameState.MAIN_VILLAGE:
@@ -738,6 +761,39 @@ class Orchestrator:
                     break
             except NotImplementedError:
                 continue
+
+    def _dismiss_hero_hint(self, frame) -> bool:
+        """英雄引导对话气泡（“首领！您村庄里的英雄让我眼前一亮。”）：点一下关闭。
+
+        气泡压在主村庄上会挡住“进攻”按钮，分类器认不出就落 UNKNOWN，
+        旧逻辑既不让升级流程跑、也关不掉它，整轮卡死。
+        """
+        m = self.ctx.matcher.match(frame, self.HERO_HINT_BUBBLE, threshold=0.85)
+        if not m:
+            return False
+        now = time.time()
+        if now - self.ctx.flags.get("hero_hint_at", 0.0) < 1.5:
+            return True
+        self.ctx.flags["hero_hint_at"] = now
+        logger.info("点击英雄引导气泡，继续游戏")
+        self.ctx.actions.tap(*m.center)
+        return True
+
+    def _warn_unknown_stuck(self, frame: np.ndarray) -> None:
+        """画面长时间认不出来时打一条 warning，带上帧尺寸和标志方便定位。
+
+        正常只会在 debug 心跳里看到状态名，卡住时完全看不出是哪一步。
+        """
+        now = time.time()
+        if self._unknown_since is None:
+            self._unknown_since = now
+            return
+        if now - self._unknown_warn_at < self.UNKNOWN_WARN_INTERVAL:
+            return
+        self._unknown_warn_at = now
+        h, w = frame.shape[:2]
+        logger.warning("画面已 %.0f 秒未识别：帧 %dx%d，flags=%s",
+                       now - self._unknown_since, w, h, self._flags_brief())
 
     def _league_not_started(self, frame) -> bool:
         """联赛还没开打：地图顶栏“准备日”或“战争已结束”弹窗。"""

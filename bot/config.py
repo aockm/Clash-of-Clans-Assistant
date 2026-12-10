@@ -164,6 +164,21 @@ class R2Config:
 
 
 @dataclass
+class EmailConfig:
+    """QQ 邮箱告警配置，单独放在 config/email.yaml，不进 bot.yaml。"""
+
+    enabled: bool = False
+    smtp_host: str = "smtp.qq.com"
+    smtp_port: int = 465             # QQ 邮箱 SSL 端口（587 则走 STARTTLS）
+    username: str = ""               # 发件 QQ 邮箱（如 xxx@qq.com）
+    auth_code: str = ""              # QQ 邮箱 SMTP 授权码（不是登录密码）
+    sender: str = ""                 # 发件人显示名（默认同 username）
+    recipients: list[str] = field(default_factory=list)  # 收件人邮箱列表
+    subject_prefix: str = "[CoC助手] "
+    cooldown: float = 600.0          # 两封告警邮件的最小间隔（秒），防刷屏
+
+
+@dataclass
 class Config:
     device: DeviceConfig = field(default_factory=DeviceConfig)
     safety: SafetyConfig = field(default_factory=SafetyConfig)
@@ -178,6 +193,7 @@ class Config:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
     r2: R2Config = field(default_factory=R2Config)
+    email: EmailConfig = field(default_factory=EmailConfig)
     templates_dir: Path = Path("assets/templates")
     debug: bool = False          # debug 模式：DEBUG 日志 + 每帧画面存到 screenshots/debug/
     log_level: str = "INFO"
@@ -190,6 +206,15 @@ def load_r2_config(path: str | Path) -> R2Config:
         return R2Config()
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     return R2Config(**raw)
+
+
+def load_email_config(path: str | Path) -> EmailConfig:
+    """读取独立的邮箱告警配置；没有这个文件就当没配置，不影响主流程。"""
+    p = Path(path)
+    if not p.exists():
+        return EmailConfig()
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return EmailConfig(**raw)
 
 
 def load_config(path: str | Path) -> Config:
@@ -224,6 +249,7 @@ def load_config(path: str | Path) -> Config:
     if m := raw.get("monitor"):
         cfg.monitor = MonitorConfig(**m)
     cfg.r2 = load_r2_config(Path(path).with_name("r2.yaml"))
+    cfg.email = load_email_config(Path(path).with_name("email.yaml"))
     if p := raw.get("paths", {}).get("templates_dir"):
         cfg.templates_dir = Path(p)
     if l := raw.get("logging", {}).get("level"):

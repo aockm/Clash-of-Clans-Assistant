@@ -76,13 +76,23 @@ class FallbackHandler(StateHandler):
         return since is not None and now - since < self.LEAGUE_LOAD_GRACE
 
     def _dump_unknown(self, frame: np.ndarray) -> None:
-        """把认不出来的画面存到 logs/，方便事后查是什么页面。"""
+        """把认不出来的画面存到 logs/，并邮件告警，方便事后查是什么页面。"""
         path = Path("logs") / f"unknown_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
         try:
             cv2.imwrite(str(path), frame)
             logger.warning("未识别画面已保存：%s", path)
         except Exception:
             logger.exception("保存未识别画面失败")
+            path = None
+        notifier = getattr(self.ctx, "notifier", None)
+        if notifier is not None:
+            account = getattr(self.ctx, "account_name", None) or "?"
+            notifier.send(
+                "出现未识别画面",
+                f"账号 {account} 连续未识别出游戏画面，已重启游戏。\n"
+                f"截图：{path}",
+                attachments=[path] if path else None,
+            )
 
     def _restart_game(self) -> None:
         pkg = self.ctx.config.device.game_package
