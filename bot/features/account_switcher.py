@@ -8,6 +8,7 @@ from typing import Callable
 
 import numpy as np
 
+from bot.notifier import alert_with_frame
 from bot.states.base import GameState
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,10 @@ class AccountSwitcher:
                 if restarts >= self.MAX_RESTARTS:
                     logger.error("当前不在主村庄，已重启游戏 %d 次仍回不去，放弃本轮切换",
                                  restarts)
+                    alert_with_frame(self.ctx, "账号切换失败：回不到主村庄",
+                                     f"已重启游戏 {restarts} 次仍回不到主村庄，"
+                                     f"本轮跳过，未能切换到 {name}。",
+                                     tag="switch_fail")
                     return None
                 restarts += 1
                 logger.warning("当前不在主村庄，无法切换账号，重启游戏后重试（%d/%d）",
@@ -129,6 +134,10 @@ class AccountSwitcher:
                 if restarts >= self.MAX_RESTARTS:
                     logger.warning("切换账号 %s 失败：未找到账号（已重启游戏 %d 次）",
                                    name, restarts)
+                    alert_with_frame(self.ctx, "账号切换失败：列表里找不到账号",
+                                     f"已重启游戏 {restarts} 次，切换ID列表里仍找不到"
+                                     f" {name}，本轮跳过该账号。",
+                                     tag="switch_fail")
                     return None
                 restarts += 1
                 continue  # 触发下一次循环的重启

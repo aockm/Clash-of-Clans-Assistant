@@ -4,9 +4,34 @@ import time
 from email.message import EmailMessage
 from pathlib import Path
 
+import cv2
+
 from bot.config import EmailConfig
 
 logger = logging.getLogger(__name__)
+
+
+def alert_with_frame(ctx, subject: str, reason: str, tag: str = "alert") -> None:
+    """放弃某项任务时留证据：把当前画面存到 logs/ 并邮件告警。
+
+    未配置邮箱时只存图；截图拿不到也不影响发信。
+    """
+    frame = ctx.frames.get_latest()
+    path = None
+    if frame is not None:
+        path = Path("logs") / f"{tag}_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
+        try:
+            cv2.imwrite(str(path), frame)
+            logger.warning("异常画面已保存：%s", path)
+        except Exception:
+            logger.exception("保存异常画面失败")
+            path = None
+    notifier = getattr(ctx, "notifier", None)
+    if notifier is None:
+        return
+    account = getattr(ctx, "account_name", None) or "?"
+    notifier.send(subject, f"账号 {account}：{reason}\n截图：{path}",
+                  attachments=[path] if path else None)
 
 
 class EmailNotifier:
