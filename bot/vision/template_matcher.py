@@ -42,6 +42,9 @@ class TemplateMatcher:
         if roi is not None:
             x0, y0, w, h = roi
             search = frame[y0:y0 + h, x0:x0 + w]
+        # 早期视频帧可能还没到目标分辨率（比模板还小），matchTemplate 会直接抛异常
+        if search.shape[0] < tpl.shape[0] or search.shape[1] < tpl.shape[1]:
+            return None
         res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
         _, score, _, loc = cv2.minMaxLoc(res)
         if score < threshold:
@@ -65,6 +68,8 @@ class TemplateMatcher:
         if roi is not None:
             x0, y0, w, h = roi
             search = frame[y0:y0 + h, x0:x0 + w]
+        if search.shape[0] < tpl.shape[0] or search.shape[1] < tpl.shape[1]:
+            return []
         res = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
         th, tw = tpl.shape[:2]
         results: list[MatchResult] = []
