@@ -48,3 +48,4 @@ recordings/
 
 # 私密凭证（R2 上传密钥等）
 config/r2.yaml
+config/email.yaml
