@@ -60,6 +60,13 @@ class DeployConfig:
     max_recenter: int = 3
     spell_target_count: int = 6      # 每张法术卡的散点落点数量
     spell_inner_ratio: float = 0.6   # 落点从红区边界向基地中心收缩的比例（0~1）
+    edge_mode: str = "random"        # 沿边下兵：random=随机挑相邻两条边，fixed=按 edge_pair
+    edge_pair: list[str] = field(
+        default_factory=lambda: ["left", "bottom"])  # 必须是相邻两条边
+    edge_tolerance: int = 55         # 判定“点属于这条边”时离包围盒边界多远
+    edge_inset: int = 18             # 边离画面边缘至少留这么多像素，否则滑动补边
+    edge_swipe_step: int = 140       # 每次补边滑动的距离
+    edge_max_swipes: int = 4         # 补边最多滑动几次
 
 
 @dataclass
@@ -152,6 +159,13 @@ class MonitorConfig:
 
 
 @dataclass
+class EventRewardConfig:
+    """限时活动“选择一项奖励”弹窗（战斗中弹出，必须点一张卡）。"""
+
+    enabled: bool = True
+
+
+@dataclass
 class R2Config:
     """Cloudflare R2 上传凭证，单独放在 config/r2.yaml，不进 bot.yaml。"""
 
@@ -192,6 +206,7 @@ class Config:
     redis: RedisConfig = field(default_factory=RedisConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
+    event_reward: EventRewardConfig = field(default_factory=EventRewardConfig)
     r2: R2Config = field(default_factory=R2Config)
     email: EmailConfig = field(default_factory=EmailConfig)
     templates_dir: Path = Path("assets/templates")

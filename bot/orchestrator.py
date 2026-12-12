@@ -1,3 +1,4 @@
+import copy
 import logging
 import time
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from bot.states.fallback import FallbackHandler
 from bot.states.navigator import Navigator
 from bot.uploader import R2Uploader
 from bot.vision.edge_detector import RedZoneEdgeDetector
+from bot.vision.event_reward import pick_reward
 from bot.vision.loot_meter import LootMeter
 from bot.vision.ocr_engine import OcrEngine
 from bot.vision.template_matcher import TemplateMatcher
@@ -56,6 +58,15 @@ def next_slot_delay(cfg, now: float | None = None) -> float:
         return first - now
     steps = int((now - first) // interval) + 1
     return first + steps * interval - now
+
+
+def _config_for_log(config: Config) -> Config:
+    """日志用的配置副本：R2/邮箱凭证打码，日志文件里不落真实密钥。"""
+    safe = copy.deepcopy(config)
+    safe.r2.access_key = "***" if safe.r2.access_key else ""
+    safe.r2.secret_key = "***" if safe.r2.secret_key else ""
+    safe.email.auth_code = "***" if safe.email.auth_code else ""
+    return safe
 
 
 @dataclass
@@ -94,6 +105,8 @@ class Orchestrator:
     LOOT_FULL_WAR_WAIT = 120.0    # 资源满了但还有联赛/部落战要打时，最多为它们等多久
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
     LOADING_TIMEOUT = 600.0       # 加载卡住超过该时长（秒）就重启游戏（联赛点进攻到进战场要留足 10 分钟）
+    FRAME_MAX_AGE = 3.0           # 视频帧超过这么久没更新就当作流断了，改用 adb 截图
+    EVENT_OCR_INTERVAL = 1.5      # 活动奖励弹窗的 OCR 兜底，至少隔这么久才跑一次
 
     def __init__(self, config: Config) -> None:
         level = logging.DEBUG if config.debug else config.log_level
@@ -109,7 +122,7 @@ class Orchestrator:
         self.config = config
         self.run_log_path = start_run_log(level)
         logger.info("本次运行日志：%s", self.run_log_path)
-        logger.debug("配置：%r", config)
+        logger.debug("配置：%r", _config_for_log(config))
         self._last_state = None
         self._last_state_log_at = 0.0
         self._unknown_since: float | None = None
@@ -168,10 +181,28 @@ class Orchestrator:
         return path
 
     def _grab_frame(self):
-        frame = self.ctx.frames.get_latest()
-        if frame is None:
-            frame = self.fallback_capture.capture()
-        return frame
+        # 视频流断掉后缓冲里会一直留着最后一帧（画面已经不动了），
+        # 这时必须退回 adb 截图，否则会一直对着冻结画面做判断
+        if (self.ctx.frames.get_latest() is None
+                or self.ctx.frames.age > self.FRAME_MAX_AGE):
+            shot = self._to_video_space(self.fallback_capture.capture())
+            if shot is not None:
+                return shot
+        return self.ctx.frames.get_latest()
+
+    def _to_video_space(self, frame):
+        """adb 截图是设备原始分辨率（如 1600×720），先缩到视频帧空间再识别。
+
+        模板都是按 1280×576 视频帧裁的，尺寸不一致时匹配分数会掉到 0.3 以下，
+        而“连接中断”这类弹窗恰恰容易在视频流卡住、退回 adb 截图时出现。
+        """
+        size = getattr(self.mapper, "video_size", None)
+        if frame is None or not size:
+            return frame
+        w, h = size
+        if frame.shape[1] == w and frame.shape[0] == h:
+            return frame
+        return cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
 
     def run(self) -> None:
         logger.info("Orchestrator starting")
@@ -682,9 +713,7 @@ class Orchestrator:
                                if self.ctx.flags.get(k)) + "}"
 
     def _tick(self) -> None:
-        frame = self.ctx.frames.get_latest()
-        if frame is None:
-            frame = self.fallback_capture.capture()
+        frame = self._grab_frame()
         # 加载卡死看护：战斗加载画面长时间不变就重启游戏，否则整轮卡在这里
         if self._guard_loading_stuck(frame):
             return
@@ -713,6 +742,9 @@ class Orchestrator:
             return
         # 英雄引导对话气泡会压住主村庄的“进攻”按钮，点一下推进/关闭
         if self._dismiss_hero_hint(frame):
+            return
+        # 限时活动：战斗中弹出“选择一项奖励”，不点掉会一直挡着画面
+        if self.config.event_reward.enabled and self._claim_event_reward(frame):
             return
         if state.name in ("UNKNOWN", "POPUP"):
             # 联赛“准备日/战争已结束”弹窗会被判成 UNKNOWN，先让联赛模块接一手
@@ -777,6 +809,25 @@ class Orchestrator:
         self.ctx.flags["hero_hint_at"] = now
         logger.info("点击英雄引导气泡，继续游戏")
         self.ctx.actions.tap(*m.center)
+        return True
+
+    def _claim_event_reward(self, frame) -> bool:
+        """限时活动“选择一项奖励”：金框 > 队友点赞 > 第一张。"""
+        now = time.time()
+        # 弹窗版式会随活动变，模板失配时靠 OCR 兜底；OCR 慢，隔一段时间才跑一次
+        ocr = None
+        if now - self.ctx.flags.get("event_ocr_at", 0.0) > self.EVENT_OCR_INTERVAL:
+            ocr = self.ctx.ocr
+            self.ctx.flags["event_ocr_at"] = now
+        picked = pick_reward(frame, self.ctx.matcher, ocr)
+        if picked is None:
+            return False
+        x, y, reason = picked
+        if now - self.ctx.flags.get("event_reward_at", 0.0) < 3.0:
+            return True
+        self.ctx.flags["event_reward_at"] = now
+        logger.info("活动奖励弹窗：按%s选择 (%d, %d)", reason, x, y)
+        self.ctx.actions.tap(x, y)
         return True
 
     def _warn_unknown_stuck(self, frame: np.ndarray) -> None:

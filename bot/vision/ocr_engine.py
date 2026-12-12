@@ -168,9 +168,11 @@ class OcrEngine:
         return pytesseract.image_to_string(
             gray, lang=lang, config=f"--psm {psm}").strip()
 
-    # 列表里的小字号中文：同一块文字用多组“缩放×阈值”各认一次再投票
-    TEXT_VARIANTS = ((4, 150), (4, 185), (6, 150), (6, 170),
-                     (6, 185), (6, 200), (8, 170), (8, 185))
+    # 列表里的小字号中文：同一块文字用多组“缩放×阈值”各认一次再投票。
+    # 阈值 160 这组是建筑名的甜点：顶掉白字背景噪声后“储金罐”能稳定认出“储”，
+    # 阈值 150 太松（背景变成一整片）、185 以上又太紧（笔画断掉）。
+    TEXT_VARIANTS = ((4, 150), (4, 160), (6, 160), (6, 170),
+                     (6, 185), (8, 160), (8, 170), (8, 185))
 
     def read_text_votes(self, frame: np.ndarray,
                         roi: tuple[int, int, int, int],
@@ -190,13 +192,13 @@ class OcrEngine:
         results: list[str] = []
         for scale, thr in self.TEXT_VARIANTS:
             big = cv2.resize(gray, None, fx=scale, fy=scale,
-                             interpolation=cv2.INTER_CUBIC)
+                             interpolation=cv2.INTER_LANCZOS4)
             # 名称是白字黑描边：取亮色像素后反相，给 tesseract 黑底白字
             mask = (big > thr).astype(np.uint8) * 255
             mask = cv2.copyMakeBorder(255 - mask, 30, 30, 30, 30,
                                       cv2.BORDER_CONSTANT, value=255)
             text = "".join(pytesseract.image_to_string(
-                mask, lang=lang, config="--psm 7").split())
+                mask, lang=lang, config="--oem 1 --psm 7").split())
             if text:
                 results.append(text)
         return results

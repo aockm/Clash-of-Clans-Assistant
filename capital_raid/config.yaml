@@ -1,0 +1,38 @@
+device:
+  serial: Z9XG6TZLMB4PZ5Z9
+  reference_size: [1600, 720]
+
+entry:
+  swipe: [650, 520, 1450, 180, 650]
+  search_roi: [450, 400, 700, 570]  # 左下区域搜索红色次数标记，兼容不同村庄布局
+
+raid:
+  own_map_button: [1470, 620]
+  districts:
+    - [720, 520]       # 法师山谷
+    - [900, 410]       # 野蛮人兵营
+  attack_button: [900, 635]
+  confirm_button: [1215, 415]
+  result_button: [800, 632]
+  map_button: [130, 630]
+  load_timeout: 180    # 加载可能较慢；只等待，绝不重启游戏
+  return_timeout: 45
+
+battle:
+  card_start: [305, 648]
+  card_pitch: 100
+  card_slots: 10
+  hold_seconds: 6
+  max_holds_per_card: 2
+  result_timeout: 240
+  # 均位于白线内侧的候选区域；首个兵种单击校验成功后，所有卡共用该点。
+  candidates:
+    - [1100, 480]
+    - [1400, 450]
+    - [800, 400]
+    - [1000, 300]
+    - [900, 500]
+    - [1250, 350]
+
+logging:
+  level: INFO

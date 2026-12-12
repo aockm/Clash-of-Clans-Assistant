@@ -1,4 +1,5 @@
 import logging
+import random
 import time
 
 import cv2
@@ -56,10 +57,6 @@ class Deployer(Feature):
             logger.warning("未检测到红区边界，跳过部署")
             return False
 
-        base_center = self.ctx.edge_detector.red_centroid(frame, cfg.map_bottom)
-        if base_center:
-            self.ctx.flags["base_center"] = base_center
-
         kinds = self._classify_cards(frame, cfg)
         if not kinds:
             logger.warning("没有可用兵种卡牌，卡槽蓝底占用：%s",
@@ -67,23 +64,40 @@ class Deployer(Feature):
             return False
 
         troops, heroes, spells = self._split_kinds(kinds, cfg)
-        logger.info("开始部署：兵种 %d 槽、英雄 %d 槽、法术 %d 槽，边界点 %d 个",
-                    len(troops), len(heroes), len(spells), len(points))
 
-        # 兵种：选卡后沿红区外沿连点，卡牌耗尽自动切下一张
+        # 红区是菱形：先挑两条相邻的边，再滑动把这两条边补进画面，
+        # 只在这两条边的边界点上铺兵，避免四个方向平均撒得太散
+        edges = self._choose_edges(cfg)
+        frame, points = self._fit_edges(frame, points, edges, cfg)
+        edge_points = self._edge_points(points, edges, cfg.edge_tolerance)
+        if len(edge_points) < 2:
+            logger.warning("沿边下兵：%s 两条边只找到 %d 个点，退回全部边界点",
+                           "+".join(edges), len(edge_points))
+            edge_points = points
+
+        # 补边会拖动地图，基地质心要在拖动之后再算
+        base_center = self.ctx.edge_detector.red_centroid(frame, cfg.map_bottom)
+        if base_center:
+            self.ctx.flags["base_center"] = base_center
+
+        logger.info("开始部署：兵种 %d 槽、英雄 %d 槽、法术 %d 槽，"
+                    "沿 %s 两条边共 %d 点", len(troops), len(heroes), len(spells),
+                    "+".join(edges), len(edge_points))
+
+        # 兵种：选卡后沿选中的两条边连点，卡牌耗尽自动切下一张
         for i in troops:
             center = slot_center(cfg, i)
             self.ctx.actions.tap(*center)
-            self._tap_until_empty(center, points, cfg.max_rounds)
+            self._tap_until_empty(center, edge_points, cfg.max_rounds)
 
         # 英雄：每张只部署一次（英雄不会“耗尽”，卡槽会一直保留）
         for i in heroes:
             center = slot_center(cfg, i)
             self.ctx.actions.tap(*center)
-            self.ctx.actions.tap(*points[0])
+            self.ctx.actions.tap(*edge_points[0])
 
         # 法术：丢在基地内部散点，而不是和兵种一样铺边界
-        self._deploy_spells(spells, cfg, base_center, points)
+        self._deploy_spells(spells, cfg, base_center, edge_points)
 
         self.ctx.flags["attack_accepted"] = False
         self.ctx.flags.pop("deploy_skip_logged", None)
@@ -94,6 +108,69 @@ class Deployer(Feature):
         self.ctx.flags["last_sample"] = 0.0
         self.ctx.flags["battle_started_at"] = time.time()
         return True
+
+    # 相邻两条边的组合（红区是菱形，相邻边在同一个角上相交）
+    CORNERS = (("left", "top"), ("top", "right"),
+               ("right", "bottom"), ("bottom", "left"))
+
+    def _choose_edges(self, cfg) -> tuple[str, str]:
+        """选下兵的两条边：随机挑一个角（两条相邻边），或按配置固定。"""
+        if cfg.edge_mode == "fixed":
+            pair = tuple(cfg.edge_pair)
+            if len(pair) == 2 and pair in self.CORNERS + tuple(
+                    (b, a) for a, b in self.CORNERS):
+                return pair  # type: ignore[return-value]
+            logger.warning("edge_pair=%s 不是相邻的两条边，改用随机", cfg.edge_pair)
+        edges = random.choice(self.CORNERS)
+        logger.info("随机选择相邻两角边：%s", "+".join(edges))
+        return edges
+
+    def _fit_edges(self, frame: np.ndarray, points: list[tuple[int, int]],
+                   edges: tuple[str, str], cfg):
+        """滑动地图把选中的两条边补进画面（贴边时朝反方向拖）。"""
+        w = frame.shape[1]
+        for i in range(cfg.edge_max_swipes):
+            if len(points) < 4:
+                break
+            xs = [p[0] for p in points]
+            ys = [p[1] for p in points]
+            dx = dy = 0
+            if "left" in edges and min(xs) <= cfg.edge_inset:
+                dx = cfg.edge_swipe_step          # 左边被裁：内容右移
+            elif "right" in edges and max(xs) >= w - cfg.edge_inset:
+                dx = -cfg.edge_swipe_step         # 右边被裁：内容左移
+            if "top" in edges and min(ys) <= cfg.edge_inset:
+                dy = cfg.edge_swipe_step          # 顶边被裁：内容下移
+            elif "bottom" in edges and max(ys) >= cfg.map_bottom - 20:
+                dy = -cfg.edge_swipe_step         # 底边被兵卡栏挡住：内容上移
+            if not dx and not dy:
+                break
+            logger.info("补边：%s 边贴边，滑动地图 (%d, %d)（%d/%d）",
+                        "+".join(edges), dx, dy, i + 1, cfg.edge_max_swipes)
+            self.ctx.actions.swipe(640, 300, 640 + dx, 300 + dy, 0.45)
+            time.sleep(1.0)
+            latest = self.ctx.frames.get_latest()
+            if latest is not None:
+                frame = latest
+            points = self.ctx.edge_detector.boundary_points(
+                frame, cfg.boundary_margin, cfg.map_bottom)
+        return frame, points
+
+    @staticmethod
+    def _edge_points(points: list[tuple[int, int]], edges: tuple[str, str],
+                     tol: int) -> list[tuple[int, int]]:
+        """从边界点里挑出落在选中两条边上的点。"""
+        if not points:
+            return []
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(ys), max(ys)
+        return [p for p in points
+                if ("left" in edges and p[0] <= x0 + tol)
+                or ("right" in edges and p[0] >= x1 - tol)
+                or ("top" in edges and p[1] <= y0 + tol)
+                or ("bottom" in edges and p[1] >= y1 - tol)]
 
     def _slot_report(self, frame: np.ndarray, cfg) -> str:
         """逐个卡槽打印“蓝色底占比”，用于判断卡牌位置是否配对。"""

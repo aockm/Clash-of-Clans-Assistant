@@ -290,7 +290,8 @@ class Upgrader(Feature):
             flags["upgrade_buildings_read"] = True
             self._read_buildings(frame, getattr(self.ctx, "account_name", None))
             # 仓库优先：整轮只识别一次（OCR 较慢），记下行位置供后面排序
-            flags["upgrade_storage_ys"] = self._locate_storages(frame)
+            if cfg.storage_first:
+                flags["upgrade_storage_ys"] = self._locate_storages(frame)
 
         if disabled or flags.get("upgrade_done"):
             # 升级真的开始了，列表会重排，之前记的行号作废
@@ -387,6 +388,9 @@ class Upgrader(Feature):
             elif elixir >= self.STORAGE_VOTES:
                 found.append(y)
                 logger.info("列表行 y=%d 是圣水瓶，优先升级", y)
+        if not found:
+            logger.info("仓库优先：列表里没识别到储金罐/圣水瓶行（%d 行已识别）",
+                        len(rows))
         return found
 
     def _storage_first(self, rows: list[tuple[int, str]],

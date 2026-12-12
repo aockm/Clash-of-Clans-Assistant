@@ -67,6 +67,9 @@ class AccountSwitcher:
     MAX_SCROLLS = 12               # 找账号时最多下滑次数（账号多时够用，到底会提前停）
     BADGE = "switch_account_badge"
     LOGIN_ROW = "switch_login_row"   # 列表最底部那行“登录Supercell ID”
+    CONN_DIALOG = "connection_lost_dialog"   # “连接中断”弹窗
+    CONN_RETRY_BTN = "connection_retry_btn"  # 弹窗里的“重试”
+    CONN_RETRY_GAP = 4.0                     # 两次点“重试”的最小间隔
 
     # 账号行内文字相对灰色徽标中心的偏移（视频坐标）
     NAME_X0, NAME_X1 = 720, 1064
@@ -85,6 +88,7 @@ class AccountSwitcher:
         cfg = ctx.config.accounts
         self._names = cfg.names
         self._cache = _LevelCache(CACHE_PATH, cfg.th_cache_hours)
+        self._conn_retry_at = 0.0
 
     MAX_RESTARTS = 5   # 回不到主村庄 / 找不到账号时，最多重启游戏几次
 
@@ -238,12 +242,35 @@ class AccountSwitcher:
         logger.info("已重启游戏，等待回到主村庄")
         self._ensure_village(60)
 
+    def _clear_connection_lost(self, frame) -> bool:
+        """切号途中掉线会盖着“连接中断”弹窗，先点“重试”再谈页面判断。
+
+        弹窗不处理的话，后面的识别全是错的：列表读不到账号、大本营等级读成 1 级、
+        主村庄迟迟等不到，最后只能白等超时然后重启游戏。
+        """
+        if not self.ctx.matcher.match(frame, self.CONN_DIALOG, threshold=0.80):
+            return False
+        now = time.time()
+        if now - self._conn_retry_at < self.CONN_RETRY_GAP:
+            return True
+        self._conn_retry_at = now
+        btn = self.ctx.matcher.match(frame, self.CONN_RETRY_BTN, threshold=0.80)
+        if btn is None:
+            logger.warning("连接中断弹窗已识别，但没找到“重试”按钮，等下一帧")
+            return True
+        logger.warning("切号途中连接中断，点击“重试”")
+        self.ctx.actions.tap(*btn.center)
+        time.sleep(1.5)
+        return True
+
     def _ensure_village(self, timeout: float) -> bool:
         """回到主村庄；若停在设置页/切换ID页/欢迎弹窗则先退出去。"""
         deadline = time.time() + timeout
         while time.time() < deadline:
             frame = self._grab()
             if frame is not None:
+                if self._clear_connection_lost(frame):
+                    continue
                 if self._reward.collect(frame):
                     continue
                 m = self.ctx.matcher.match(frame, "welcome_continue_btn",
@@ -286,6 +313,9 @@ class AccountSwitcher:
         while time.time() < deadline:
             frame = self._grab()
             if frame is not None:
+                if self._clear_connection_lost(frame):
+                    deadline = time.time() + timeout   # 掉线不算等待超时
+                    continue
                 if self.ctx.classifier.classify(frame).state == state:
                     return True
             time.sleep(0.4)
@@ -295,6 +325,10 @@ class AccountSwitcher:
         frame = self._grab()
         if frame is None:
             return []
+        if self._clear_connection_lost(frame):
+            frame = self._grab()
+            if frame is None:
+                return []
         badges = self.ctx.matcher.match_all(frame, self.BADGE, threshold=0.90)
         height = frame.shape[0]
         rows: list[dict] = []
@@ -410,6 +444,9 @@ class AccountSwitcher:
         while time.time() < deadline:
             frame = self._grab()
             if frame is not None:
+                if self._clear_connection_lost(frame):
+                    deadline = time.time() + timeout   # 掉线不算等待超时
+                    continue
                 if self._reward.collect(frame):
                     continue
                 m = self.ctx.matcher.match(frame, "welcome_continue_btn",
