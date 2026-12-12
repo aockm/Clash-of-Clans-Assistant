@@ -18,7 +18,7 @@ from bot.safety.randomizer import SafeActions
 from bot.states.classifier import StateClassifier
 from bot.vision.ocr_engine import OcrEngine
 from bot.vision.template_matcher import TemplateMatcher
-from .runner import RaidRunner
+from .runner import EntryNotFound, RaidRunner
 
 logger = logging.getLogger(__name__)
 
@@ -71,11 +71,9 @@ def build_account_switcher(config: Config,
 
 def run_accounts(runner: RaidRunner, switcher: AccountSwitcher | None,
                  names: list[str]) -> None:
-    """每个账号持续进攻直到次数用完；未启用多账号时只处理当前账号。"""
+    """每个账号持续进攻直到次数用完；没有都城入口的账号直接跳过。"""
     if switcher is None:
-        completed = 0
-        while runner.run():
-            completed += 1
+        completed = _raid_until_done(runner, "当前账号")
         logger.info("当前账号突袭完成，本次共打 %d 场", completed)
         return
 
@@ -86,9 +84,21 @@ def run_accounts(runner: RaidRunner, switcher: AccountSwitcher | None,
             continue
         switcher.ctx.account_name = name
         switcher.ctx.flags.clear()
-        completed = 0
-        while runner.run():
-            completed += 1
-            logger.info("账号 %s 已完成 %d 场，继续检查剩余次数", name, completed)
-        logger.info("账号 %s 突袭次数已用完，本次共打 %d 场", name, completed)
+        completed = _raid_until_done(runner, name)
+        logger.info("账号 %s 突袭结束，本次共打 %d 场", name, completed)
     logger.info("所有配置账号处理完成")
+
+
+def _raid_until_done(runner: RaidRunner, name: str) -> int:
+    """打到次数用完；没有入口时按“该账号跳过”处理，不影响后面的账号。"""
+    completed = 0
+    while True:
+        try:
+            if not runner.run():
+                return completed
+        except EntryNotFound:
+            logger.warning("账号 %s 没有可用都城入口（大本营不足 6 级或突袭已结束），"
+                           "跳过该账号", name)
+            return completed
+        completed += 1
+        logger.info("账号 %s 已完成 %d 场，继续检查剩余次数", name, completed)

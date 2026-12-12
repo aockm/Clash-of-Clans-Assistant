@@ -32,6 +32,50 @@ def _red_ratio(frame: np.ndarray, box: list[int]) -> float:
     return float(cv2.countNonZero(mask) / mask.size)
 
 
+def _white_glyphs(inner: np.ndarray) -> list[np.ndarray]:
+    """标记里的数字是白色；红底和金色剑饱和度都高，按白色单独抠出数字再放大。"""
+    hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+    white = cv2.inRange(hsv, (0, 0, 150), (179, 90, 255))
+    white = cv2.morphologyEx(white, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(white)
+    blobs = [(area, index, x, y, w, h)
+             for index, (x, y, w, h, area) in enumerate(stats[1:], 1)
+             if area >= 25 and h <= inner.shape[0] * 0.85
+             and w <= inner.shape[1] * 0.75]
+    if not blobs:
+        return []
+    _, index, x, y, w, h = max(blobs)
+    canvas = np.zeros_like(white)
+    canvas[labels == index] = 255
+    glyph = canvas[max(0, y - 2):y + h + 2, max(0, x - 2):x + w + 2]
+    return [cv2.copyMakeBorder(cv2.resize(glyph, None, fx=scale, fy=scale,
+                                          interpolation=cv2.INTER_LINEAR),
+                               40, 40, 40, 40, cv2.BORDER_CONSTANT, value=0)
+            for scale in (8, 12)]
+
+
+def _badge_count(roi: np.ndarray, x: int, y: int, w: int, h: int) -> int | None:
+    """读标记里的次数：整块 OTSU 与只抠白色数字两路结果取唯一值。"""
+    inner = roi[y + int(h * 0.10):y + int(h * 0.90),
+                x + int(w * 0.08):x + int(w * 0.58)]
+    if inner.size == 0:
+        return None
+    big = cv2.resize(inner, None, fx=8, fy=8, interpolation=cv2.INTER_CUBIC)
+    binary = cv2.threshold(cv2.cvtColor(big, cv2.COLOR_BGR2GRAY), 0, 255,
+                           cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    images = [cv2.copyMakeBorder(binary, 30, 30, 30, 30,
+                                 cv2.BORDER_CONSTANT, value=255)]
+    images += _white_glyphs(inner)
+    digits = set()
+    for image in images:
+        for mode in (7, 8, 10, 13):
+            text = pytesseract.image_to_string(
+                image, config=f"--psm {mode} -c tessedit_char_whitelist=0123456789")
+            if re.fullmatch(r"\d", text.strip()):
+                digits.add(text.strip())
+    return int(digits.pop()) if len(digits) == 1 else None
+
+
 def attack_entry(frame: np.ndarray, box: list[int]) -> tuple[int, tuple[int, int]] | None:
     """定位红色次数标记，返回可确认的次数和对应气球点击点。"""
     x1, y1, _, _ = box
@@ -46,19 +90,8 @@ def attack_entry(frame: np.ndarray, box: list[int]) -> tuple[int, tuple[int, int
             continue
         if cv2.countNonZero(mask[y:y + h, x:x + w]) / (w * h) < 0.45:
             continue
-        digit = roi[y + round(h * 0.12):y + round(h * 0.82),
-                    x + round(w * 0.16):x + round(w * 0.54)]
-        digit = cv2.resize(digit, None, fx=8, fy=8, interpolation=cv2.INTER_CUBIC)
-        gray = cv2.cvtColor(digit, cv2.COLOR_BGR2GRAY)
-        binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-        binary = cv2.copyMakeBorder(binary, 30, 30, 30, 30,
-                                    cv2.BORDER_CONSTANT, value=255)
-        texts = [pytesseract.image_to_string(
-            binary, config=f"--psm {mode} -c tessedit_char_whitelist=0123456789")
-            for mode in (8, 10, 13)]
-        digits = {text.strip() for text in texts if re.fullmatch(r"\d", text.strip())}
-        if len(digits) == 1:
-            count = int(digits.pop())
+        count = _badge_count(roi, x, y, w, h)
+        if count is not None:
             return count, (int(x1 + x + w // 2), int(y1 + y + 100))
     return None
 

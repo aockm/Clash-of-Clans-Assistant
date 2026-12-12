@@ -13,6 +13,11 @@ raid:
     - [900, 410]       # 野蛮人兵营
   attack_button: [900, 635]
   confirm_button: [1215, 415]
+  district_scrolls: 4    # 当前视野找不到可进攻区域时，向下扫描地图的次数
+  map_x: 900             # 扫描地图时手指的 x（视频坐标）
+  map_swipe_top: 220     # 手指终点 y：往上滑，视野下移看下面的区域
+  map_swipe_bottom: 520  # 手指起点 y
+  scroll_interval: 1.2   # 两次扫描之间的等待（秒）
   result_button: [800, 632]
   map_button: [130, 630]
   load_timeout: 180    # 加载可能较慢；只等待，绝不重启游戏

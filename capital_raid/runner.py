@@ -16,6 +16,10 @@ class RaidError(RuntimeError):
     pass
 
 
+class EntryNotFound(RaidError):
+    """找不到都城入口：大本营不足 6 级、非突袭周末或次数已结束。"""
+
+
 class RaidRunner:
     def __init__(self, device: AdbDevice, config: dict) -> None:
         self.device = device
@@ -64,7 +68,7 @@ class RaidRunner:
         frame = self.device.screenshot()
         attack_entry = vision.attack_entry(frame, entry["search_roi"])
         if attack_entry is None:
-            raise RaidError("未找到都城气球或无法识别次数；大本营不足 6 级时没有此入口")
+            raise EntryNotFound("未找到都城气球或无法识别次数；大本营不足 6 级时没有此入口")
         count, balloon = attack_entry
         if count <= 0:
             logger.info("本轮突袭次数已用完")
@@ -78,25 +82,36 @@ class RaidRunner:
 
     def _start_attack(self) -> None:
         raid = self.config["raid"]
+        for scroll in range(raid["district_scrolls"] + 1):
+            frame = self._try_districts(raid)
+            if frame is not None:
+                if not vision.confirm_ready(frame, raid["confirm_button"]):
+                    raise RaidError("部队未满或进攻按钮不可用，不点击灰色按钮")
+                logger.info("军队已就绪，确认进攻；耐心等待战场加载")
+                self.device.tap(*raid["confirm_button"])
+                return
+            if scroll < raid["district_scrolls"]:
+                logger.info("当前视野没有可进攻区域，向下划动继续找（%d/%d）",
+                            scroll + 1, raid["district_scrolls"])
+                self.device.swipe(raid["map_x"], raid["map_swipe_bottom"],
+                                  raid["map_x"], raid["map_swipe_top"], 600)
+                time.sleep(raid["scroll_interval"])
+        raise RaidError(f"向下扫描 {raid['district_scrolls']} 次后仍没有可进攻区域")
+
+    def _try_districts(self, raid: dict) -> np.ndarray | None:
+        """依次试配置里每个区域坐标，返回可进攻时的确认弹窗画面。"""
         for district in raid["districts"]:
             logger.info("选择可进攻区域：%s", district)
             self.device.tap(*district)
             time.sleep(1)
             self.device.tap(*raid["attack_button"])
             try:
-                frame = self._wait(
+                return self._wait(
                     lambda f: vision.confirm_ready(f, raid["confirm_button"]),
                     5, "进攻确认弹窗就绪")
-                break
             except RaidError:
                 logger.info("该区域当前不可进攻，尝试下一个")
-        else:
-            raise RaidError("没有可进攻区域")
-
-        if not vision.confirm_ready(frame, raid["confirm_button"]):
-            raise RaidError("部队未满或进攻按钮不可用，不点击灰色按钮")
-        logger.info("军队已就绪，确认进攻；耐心等待战场加载")
-        self.device.tap(*raid["confirm_button"])
+        return None
 
     def _wait_battle(self) -> np.ndarray:
         battle = self.config["battle"]
