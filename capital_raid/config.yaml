@@ -8,11 +8,11 @@ entry:
 
 raid:
   own_map_button: [1470, 620]
-  districts:
-    - [720, 520]       # 法师山谷
-    - [900, 410]       # 野蛮人兵营
-  attack_button: [900, 635]
-  confirm_button: [1215, 415]
+  attack_button: [927, 638]     # 选区面板里的“进攻”（可打时变红）
+  confirm_button: [1215, 415]   # 确认弹窗里的“进攻”
+  scan_x: [220, 1380]           # 目标扫描范围，避开左右两侧按钮栏
+  scan_y: [130, 560]            # 避开底部选区面板
+  scan_step: 165                # 扫描步长（像素）
   district_scrolls: 4    # 当前视野找不到可进攻区域时，向下扫描地图的次数
   map_x: 900             # 扫描地图时手指的 x（视频坐标）
   map_swipe_top: 220     # 手指终点 y：往上滑，视野下移看下面的区域

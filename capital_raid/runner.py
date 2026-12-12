@@ -83,7 +83,7 @@ class RaidRunner:
     def _start_attack(self) -> None:
         raid = self.config["raid"]
         for scroll in range(raid["district_scrolls"] + 1):
-            frame = self._try_districts(raid)
+            frame = self._find_target(raid)
             if frame is not None:
                 if not vision.confirm_ready(frame, raid["confirm_button"]):
                     raise RaidError("部队未满或进攻按钮不可用，不点击灰色按钮")
@@ -91,27 +91,48 @@ class RaidRunner:
                 self.device.tap(*raid["confirm_button"])
                 return
             if scroll < raid["district_scrolls"]:
-                logger.info("当前视野没有可进攻区域，向下划动继续找（%d/%d）",
+                logger.info("本屏没有可进攻目标，向下划动继续找（%d/%d）",
                             scroll + 1, raid["district_scrolls"])
                 self.device.swipe(raid["map_x"], raid["map_swipe_bottom"],
                                   raid["map_x"], raid["map_swipe_top"], 600)
                 time.sleep(raid["scroll_interval"])
-        raise RaidError(f"向下扫描 {raid['district_scrolls']} 次后仍没有可进攻区域")
+        raise RaidError(f"向下扫描 {raid['district_scrolls']} 次后仍没有可进攻目标")
 
-    def _try_districts(self, raid: dict) -> np.ndarray | None:
-        """依次试配置里每个区域坐标，返回可进攻时的确认弹窗画面。"""
-        for district in raid["districts"]:
-            logger.info("选择可进攻区域：%s", district)
-            self.device.tap(*district)
-            time.sleep(1)
-            self.device.tap(*raid["attack_button"])
-            try:
-                return self._wait(
-                    lambda f: vision.confirm_ready(f, raid["confirm_button"]),
-                    5, "进攻确认弹窗就绪")
-            except RaidError:
-                logger.info("该区域当前不可进攻，尝试下一个")
+    def _find_target(self, raid: dict) -> np.ndarray | None:
+        """在突袭地图上逐点试：面板“进攻”变红就确认，打不开弹窗就换下一个。"""
+        if vision.attack_button_ready(self.device.screenshot(), raid["attack_button"]):
+            logger.info("当前选中的目标可进攻")
+            frame = self._open_confirm(raid)
+            if frame is not None:
+                return frame
+        for point in self._scan_points(raid):
+            self.device.tap(*point)
+            time.sleep(0.4)
+            if not vision.attack_button_ready(self.device.screenshot(),
+                                              raid["attack_button"]):
+                continue
+            logger.info("目标点 %s 的进攻按钮已变红", point)
+            frame = self._open_confirm(raid)
+            if frame is not None:
+                return frame
         return None
+
+    def _open_confirm(self, raid: dict) -> np.ndarray | None:
+        self.device.tap(*raid["attack_button"])
+        try:
+            return self._wait(
+                lambda f: vision.confirm_ready(f, raid["confirm_button"]),
+                6, "进攻确认弹窗就绪")
+        except RaidError:
+            logger.info("确认弹窗未出现，继续找下一个目标")
+            return None
+
+    def _scan_points(self, raid: dict):
+        x1, x2 = raid["scan_x"]
+        y1, y2 = raid["scan_y"]
+        for x in range(x1, x2 + 1, raid["scan_step"]):
+            for y in range(y1, y2 + 1, raid["scan_step"]):
+                yield x, y
 
     def _wait_battle(self) -> np.ndarray:
         battle = self.config["battle"]

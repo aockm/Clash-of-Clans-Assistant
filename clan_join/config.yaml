@@ -1,0 +1,36 @@
+device:
+  serial: Z9XG6TZLMB4PZ5Z9
+  reference_size: [1600, 720]
+  # 下面所有坐标都是 1600×720 截图坐标，点击与截图 1:1；换机若整体偏移再调这里
+  touch_scale: 1.0
+
+clan:
+  tag: "#2LVVJ2Y9J"          # 要加入的部落标签，必须以 # 开头
+  leave_current: true        # 弹出“退出当前部落”确认框时点确定
+
+panel:                       # 主村庄左上角信息页
+  village_button: [112, 94]  # 左上角村庄/等级图标
+  clan_tab: [711, 59]        # 信息页顶部“部落”标签
+  language_apply: [816, 544] # 首次进部落页的“请先选择语言”弹窗，点应用
+
+search:                      # 部落页里的搜索
+  tab: [812, 133]            # 子标签“搜索部落”
+  input: [583, 233]          # 搜索输入框
+  button: [906, 231]         # 搜索按钮
+  first_result: [700, 360]   # 搜索结果第一条卡片
+
+clan_page:                   # 搜索到的部落信息页
+  action_button: [1192, 489] # 底部“加入/退出”按钮
+
+dialog:                      # “退出当前部落”确认框
+  confirm: [934, 458]        # 确定
+  cancel: [645, 458]         # 取消
+
+timing:
+  wait: 1.4                  # 每次点击后的固定等待（秒）
+  panel_wait: 2.2            # 点左上角后面板展开动画的等待（秒）
+  page_timeout: 10           # 等待页面/结果出现的上限（秒）
+  back_interval: 1.2         # 连续点返回键的间隔（秒）
+
+logging:
+  level: INFO

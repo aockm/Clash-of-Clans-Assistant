@@ -110,8 +110,33 @@ def enemy_map_visible(frame: np.ndarray) -> bool:
     return brown_ratio > 0.12 and _red_ratio(frame, [1420, 530, 1490, 575]) > 0.2
 
 
+def target_panel_visible(frame: np.ndarray) -> bool:
+    """选中区域后底部会浮出浅灰色信息面板；地图沙土是暗红，靠亮度/饱和度区分。"""
+    hsv = cv2.cvtColor(frame[600:650, 520:700], cv2.COLOR_BGR2HSV)
+    return hsv[:, :, 2].mean() > 145 and hsv[:, :, 1].mean() < 35
+
+
+def attack_button_ready(frame: np.ndarray, button: list[int]) -> bool:
+    """面板已出现且“进攻”按钮变红，说明这个目标可以打。"""
+    if not target_panel_visible(frame):
+        return False
+    box = [button[0] - 25, button[1] - 18, button[0] + 25, button[1] + 18]
+    return _red_ratio(frame, box) > 0.3
+
+
 def confirm_ready(frame: np.ndarray, button: list[int]) -> bool:
-    return _green_ratio(frame, button) > 0.18
+    """进攻按钮绿色或红色都算就绪；灰色按钮和地图沙土都不算就绪。"""
+    if not attack_dialog_visible(frame):
+        return False
+    box = [button[0] - 25, button[1] - 20, button[0] + 25, button[1] + 20]
+    return (_green_ratio(frame, button) > 0.18
+            or _red_ratio(frame, box) > 0.18)
+
+
+def attack_dialog_visible(frame: np.ndarray) -> bool:
+    """“要立即进攻吗？”弹窗底色是浅灰白；地图沙土是暗红，两者区分明显。"""
+    hsv = cv2.cvtColor(frame[180:330, 650:900], cv2.COLOR_BGR2HSV)
+    return hsv[:, :, 2].mean() > 175 and hsv[:, :, 1].mean() < 40
 
 
 def result_visible(frame: np.ndarray, button: list[int]) -> bool:
@@ -144,5 +169,13 @@ def badge_changed(before: np.ndarray, after: np.ndarray) -> bool:
 
 
 def battle_visible(frame: np.ndarray, card_start: list[int], pitch: int) -> bool:
-    red_button = _red_ratio(frame, [35, 505, 215, 565]) > 0.18
-    return red_button and card_present(frame, (card_start[0], card_start[1]))
+    """战场特征三件套：左下红色“放弃”、底部深色卡条、至少一张可用卡。
+
+    只看“红按钮 + 有卡”会把突袭地图误判成战场（地图下方也有红色图标、
+    也有亮块），卡条在战场里是深色底，在地图/面板里是浅色，用它排掉。
+    """
+    if _red_ratio(frame, [35, 505, 215, 565]) <= 0.4:
+        return False
+    if cv2.cvtColor(frame[600:715, 300:1400], cv2.COLOR_BGR2HSV)[:, :, 2].mean() >= 140:
+        return False
+    return card_present(frame, (card_start[0], card_start[1]))
