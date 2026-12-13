@@ -54,6 +54,9 @@ class Upgrader(Feature):
     WALL_PRICE_DY = (-41, -13)
     # 底部“建筑工人 x/y”与“军队升级 x/y”两个胶囊，x 为剩余可用数
     WORKER_CHIP_ROI = (890, 534, 88, 26)
+    # 主村庄“建造”按钮上方左侧的工人计数（剩余/总数）：不用开建造列表就能
+    # 判断有没有空闲工人，0 个空闲时连列表都不必打开
+    HOME_WORKER_ROI = (1126, 430, 56, 24)
     ARMY_TAB = (1007, 551)
     ARMY_DONE_ROI = (864, 240, 368, 160)   # 军队升级页“已完成全部升级”提示
     # 时长文字在秒表图标左侧，给足宽度让 OCR 自己找紧包围盒
@@ -163,6 +166,9 @@ class Upgrader(Feature):
             if latest is not None:
                 frame = latest
 
+        # 工人数在主村庄画面上就能读，不必等打开列表后再从胶囊里认
+        workers = self._read_home_workers(frame)
+
         self.ctx.actions.tap(*button.center)
         if not self._wait_state(GameState.BUILDER_MENU, timeout):
             logger.warning("账号 %s 点击建造后未出现列表", name)
@@ -171,12 +177,12 @@ class Upgrader(Feature):
         frame = self.ctx.frames.get_latest()
 
         self._read_buildings(frame, name)
-        workers = self._read_workers(frame)
+        workers = workers or self._read_workers(frame)
         if workers:
             logger.info("账号 %s 空闲工人 %d/%d", name, workers[0], workers[1])
         else:
-            logger.warning("账号 %s 工人胶囊识别失败（%s），按弹窗兜底判断",
-                           name, self.WORKER_CHIP_ROI)
+            logger.warning("账号 %s 工人数识别失败（主村庄 %s / 列表胶囊 %s）",
+                           name, self.HOME_WORKER_ROI, self.WORKER_CHIP_ROI)
 
         if self._close_menu_now():
             logger.info("账号 %s 建造列表已关闭", name)
@@ -267,6 +273,14 @@ class Upgrader(Feature):
         m = self.ctx.matcher.match(frame, self.BUILD_BTN, threshold=0.90)
         if not m:
             return False
+        # 主村庄画面上就有工人计数：0 个空闲就别开列表（省一次开关，
+        # 也避免进了列表再逐行试点白跑）。城墙清资源流程不受此限
+        workers = self._read_home_workers(frame)
+        if workers:
+            flags["upgrade_home_workers"] = workers
+            if workers[0] == 0 and not flags.get("upgrade_wall_dump"):
+                return self._no_idle_worker(workers)
+            flags.pop("upgrade_wall_only", None)
         flags["upgrade_last_try"] = now
         flags["upgrade_menu_at"] = now
         logger.info("打开建筑升级列表")
@@ -304,8 +318,9 @@ class Upgrader(Feature):
             flags.pop("upgrade_tried", None)
             return self._close_menu(frame, now)
 
-        # 底部工人胶囊：剩余 0 就没有空闲工人，不必再逐行试点
-        workers = self._read_workers(frame)
+        # 工人数优先用主村庄读到的值（进列表前已读过），读不到再退回底部胶囊
+        workers = (flags.get("upgrade_home_workers")
+                   or self._read_workers(frame))
         if workers and workers[0] == 0:
             flags["upgrade_nobusy_at"] = now
             if not flags.get("upgrade_wall_only"):
@@ -864,6 +879,31 @@ class Upgrader(Feature):
         x, y, w, h = self.WORKER_CHIP_ROI
         return self.ctx.ocr.read_ratio(
             shot, (int(x * sx), int(y * sy), int(w * sx), int(h * sy)))
+
+    def _read_home_workers(self, frame: np.ndarray) -> tuple[int, int] | None:
+        """读主村庄“建造”按钮上方的工人计数，返回（剩余, 总数）。
+
+        这是不开建造列表就能拿到的工人数，0 个空闲时整轮升级直接跳过。
+        """
+        shot, sx, sy = self._native_shot(frame)
+        x, y, w, h = self.HOME_WORKER_ROI
+        return self.ctx.ocr.read_ratio(
+            shot, (int(x * sx), int(y * sy), int(w * sx), int(h * sy)))
+
+    def _no_idle_worker(self, workers: tuple[int, int]) -> bool:
+        """主村庄读到 0 个空闲工人：不打开建造列表，记下冷却后收手。
+
+        建筑必须有工人才能升，没有空闲工人时列表里唯一能做的只有城墙；
+        而城墙只在“资源已满砸城墙”流程（upgrade_wall_dump）里才升，
+        所以这里直接跳过，等工人空出来再进列表。
+        """
+        flags = self.ctx.flags
+        flags["upgrade_nobusy_at"] = time.time()
+        if not flags.get("upgrade_wall_only"):
+            flags["upgrade_wall_only"] = True
+            logger.info("主村庄空闲工人 %d/%d：没有工人，不开建造列表",
+                        workers[0], workers[1])
+        return False
 
     def _army_all_done(self, frame: np.ndarray) -> bool:
         """军队升级页是否已全部升满（这时不需要再做任何升级）。"""

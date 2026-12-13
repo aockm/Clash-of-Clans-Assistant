@@ -69,6 +69,7 @@ battle_end:
   history_size: 10            # 保留最近采样数
   hero_ability_interval: 5    # 下完兵后每隔几秒看一眼英雄技能有没有放
   hero_ability_saturation: 55 # 英雄卡平均饱和度低于该值视为技能已用（卡牌变灰）
+  hero_ability_uses: 3        # 每张英雄卡最多点几次（蛮王技能可用 3 次）
 
 upgrade:
   enabled: true

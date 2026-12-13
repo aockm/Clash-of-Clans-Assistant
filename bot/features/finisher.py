@@ -49,8 +49,8 @@ class Finisher(Feature):
         """兵种/法术下完后每隔几秒看一眼英雄技能：卡牌还是彩色说明没放，点掉。
 
         技能放过后英雄卡会整张变灰，所以只点平均饱和度仍然偏高的那几张；
-        全部变灰（或没有英雄）时什么都不做。每张卡最多试两次：技能放了但卡牌
-        没变灰（或本来就点不动）时不会一直每 5 秒戳一次，白占点击。
+        全部变灰（或没有英雄）时什么都不做。每张卡最多点 hero_ability_uses
+        次：蛮王技能一场可以用 3 次，点完 3 次卡牌才真正变灰。
         """
         slots = self.ctx.flags.get("hero_slots") or []
         if not slots:
@@ -64,17 +64,32 @@ class Finisher(Feature):
         tries = self.ctx.flags.setdefault("hero_ability_tries", {})
         deploy = self.ctx.config.deploy
         ready = [i for i in slots
-                 if tries.get(i, 0) < 2
+                 if tries.get(i, 0) < cfg.hero_ability_uses
                  and card_saturation(frame, slot_center(deploy, i))
                  >= cfg.hero_ability_saturation]
         if not ready:
             return False
         for i in ready:
             tries[i] = tries.get(i, 0) + 1
-            logger.info("英雄技能还没放（卡牌仍彩色），点击卡牌释放（槽位 %d，第 %d 次）",
-                        i, tries[i])
+            logger.info("英雄技能还没放（卡牌仍彩色），点击卡牌释放（槽位 %d，第 %d/%d 次）",
+                        i, tries[i], cfg.hero_ability_uses)
             self.ctx.actions.tap(*slot_center(deploy, i))
         return True
+
+    def _hero_status(self, frame: np.ndarray) -> str:
+        """战斗监控用的英雄技能状态：彩色=还能放，灰色=已经放完。"""
+        slots = self.ctx.flags.get("hero_slots") or []
+        if not slots:
+            return "无英雄"
+        cfg = self.ctx.config.battle_end
+        deploy = self.ctx.config.deploy
+        tries = self.ctx.flags.get("hero_ability_tries") or {}
+        items = []
+        for i in slots:
+            sat = card_saturation(frame, slot_center(deploy, i))
+            state = "彩色" if sat >= cfg.hero_ability_saturation else "灰色"
+            items.append(f"{i}:{state}({sat:.0f}){tries.get(i, 0)}次")
+        return " ".join(items)
 
     def _is_war_battle(self) -> bool:
         flags = self.ctx.flags
@@ -118,7 +133,8 @@ class Finisher(Feature):
         history = self.ctx.flags.setdefault("battle_history", [])
         history.append((destroy, loot))
         del history[:-cfg.history_size]
-        logger.info("战斗监控：摧毁 %d%%，剩余战利品 %d", destroy, loot)
+        logger.info("战斗监控：摧毁 %d%%，剩余战利品 %d，英雄技能 %s",
+                    destroy, loot, self._hero_status(frame))
 
         reason = self._end_reason(frame, history)
         if not reason:

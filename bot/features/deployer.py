@@ -31,6 +31,7 @@ class Deployer(Feature):
     RAPID_SETTLE = 0.25   # 连点一轮后等帧缓冲追上再判断卡牌是否耗尽
     ZOOM_TIMES = 2        # 双指捏合次数：一次未必到最小缩放，点到整村可见为止
     ZONE_WAIT = 25.0      # 红区一直不出现时的最长等待（秒），超过就按原流程硬下
+    MAX_DEPLOY_ATTEMPTS = 3   # 红区始终找不到时最多试几次，超过就结束战斗
 
     def run(self) -> bool:
         frame = self.ctx.frames.get_latest()
@@ -52,6 +53,31 @@ class Deployer(Feature):
             return False
         return self._deploy_all(frame)
 
+    def _give_up(self, frame: np.ndarray, reason: str) -> bool:
+        """找不到红区时最多试 MAX_DEPLOY_ATTEMPTS 次，仍不成则结束战斗回村庄。
+
+        以前这里只 return False，画面一直没红区就会每轮“点建筑→重新检测→
+        跳过部署”无限循环，把整场战斗耗光也下不了一个兵。
+        """
+        attempts = self.ctx.flags.get("deploy_attempts", 0) + 1
+        self.ctx.flags["deploy_attempts"] = attempts
+        if attempts < self.MAX_DEPLOY_ATTEMPTS:
+            logger.warning("%s，跳过部署（第 %d/%d 次）", reason, attempts,
+                           self.MAX_DEPLOY_ATTEMPTS)
+            return False
+
+        logger.warning("%s，已连续 %d 次没能下兵，结束战斗回村庄", reason, attempts)
+        m = (self.ctx.matcher.match(frame, "battle_end_battle_btn")
+             or self.ctx.matcher.match(frame, "battle_giveup_btn", threshold=0.85))
+        if not m:
+            logger.warning("没找到结束战斗按钮，下一轮再试")
+            return True
+        self.ctx.actions.tap(*m.center)
+        self.ctx.flags["deploy_attempts"] = 0
+        self.ctx.flags["await_confirm"] = True
+        self.ctx.flags["await_confirm_at"] = time.time()
+        return True
+
     def _zone_visible(self, frame: np.ndarray) -> bool:
         """红区是否真的显示在画面上：没有红区说明还不能下兵。
 
@@ -64,12 +90,15 @@ class Deployer(Feature):
         if detector.zone_area(frame, cfg.map_bottom) >= detector.MIN_ZONE_AREA:
             flags.pop("deploy_wait_logged", None)
             flags.pop("deploy_zone_wait_at", None)
+            flags.pop("deploy_zone_hard_logged", None)
             return True
         # 等太久说明不是“预览页还没开始下兵”，照旧往下走：
         # 选一张卡就会把红区重新画出来，别把整场战斗干等掉
         since = flags.setdefault("deploy_zone_wait_at", time.time())
         if time.time() - since >= self.ZONE_WAIT:
-            logger.warning("红区 %.0f 秒都没出现，按原流程继续尝试下兵", self.ZONE_WAIT)
+            if not flags.get("deploy_zone_hard_logged"):
+                flags["deploy_zone_hard_logged"] = True
+                logger.warning("红区 %.0f 秒都没出现，按原流程继续尝试下兵", self.ZONE_WAIT)
             return True
         if not flags.get("deploy_wait_logged"):
             flags["deploy_wait_logged"] = True
@@ -84,8 +113,7 @@ class Deployer(Feature):
         if len(points) < 4:
             points = self._reveal_boundary()
         if len(points) < 4:
-            logger.warning("未检测到红区边界，跳过部署")
-            return False
+            return self._give_up(frame, "未检测到红区边界")
 
         kinds = self._classify_cards(frame, cfg)
         if not kinds:
@@ -143,6 +171,7 @@ class Deployer(Feature):
 
         self.ctx.flags["attack_accepted"] = False
         self.ctx.flags.pop("deploy_skip_logged", None)
+        self.ctx.flags.pop("deploy_attempts", None)
         self.ctx.flags.pop("hero_ability_at", None)   # 新一场战斗，英雄技能重新计时
         self.ctx.flags.pop("hero_ability_tries", None)
         self.ctx.flags["next_attempts"] = 0

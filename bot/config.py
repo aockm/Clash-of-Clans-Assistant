@@ -124,6 +124,7 @@ class BattleEndConfig:
     history_size: int = 10
     hero_ability_interval: float = 5.0    # 下完兵后每隔多久看一眼英雄技能
     hero_ability_saturation: float = 55.0  # 英雄卡平均饱和度低于它视为技能已用（变灰）
+    hero_ability_uses: int = 3            # 每张英雄卡最多点几次（蛮王技能 3 次）
 
 
 @dataclass
