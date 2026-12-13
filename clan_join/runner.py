@@ -8,6 +8,7 @@ import numpy as np
 
 from . import vision
 from .adb import AdbDevice
+from .capital import CapitalSkipped, CapitalUpgrader
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ class ClanJoinRunner:
         self.search = config["search"]
         self.clan_page = config["clan_page"]
         self.dialog = config["dialog"]
+        self.capital = config.get("capital") or {}
         timing = config.get("timing", {})
         self.wait = float(timing.get("wait", 1.4))
         self.panel_wait = float(timing.get("panel_wait", 2.2))
@@ -43,7 +45,22 @@ class ClanJoinRunner:
         self.open_clan_search()
         self.search_tag()
         self.open_first_result()
-        return self.handle_action()
+        result = self.handle_action()
+        if self.capital.get("enabled"):
+            self.upgrade_capital(result)
+        return result
+
+    def upgrade_capital(self, join_result: str) -> None:
+        """加入成功（或本来就在该部落）后进都城点第一项升级并贡献金币。"""
+        if join_result == "blocked":
+            logger.info("账号当前不能加入该部落，跳过都城升级")
+            return
+        try:
+            CapitalUpgrader(self.adb, self.capital, self.ensure_village).run()
+        except CapitalSkipped as exc:
+            logger.warning("跳过都城升级：%s", exc)
+        except Exception as exc:
+            logger.warning("都城升级步骤失败：%s", exc)
 
     # ---------- 各步骤 ----------
     def ensure_village(self) -> None:

@@ -59,6 +59,7 @@ class AccountSwitcher:
     """
 
     TH_ICON = (69, 54)             # 主村庄左上角大本营图标
+    SETTINGS_TAB = (940, 56)       # 信息页顶部“设置”标签（面板会停在上次看过的标签上）
     SETTINGS_SWITCH = (813, 110)   # 设置页 Supercell ID 右侧切换按钮
     SETTINGS_CLOSE = (1084, 78)    # 设置页红色关闭 X
     SWITCH_CLOSE = (98, 50)        # 切换ID页左上角白色 X
@@ -189,7 +190,11 @@ class AccountSwitcher:
         for attempt in range(2):
             self._ensure_foreground()
             self.ctx.actions.tap(*self.TH_ICON)
-            if self._wait_state(GameState.SETTINGS, 8):
+            if self._wait_state(GameState.SETTINGS, 6):
+                return True
+            # 信息页会停留在上次看过的标签（我的简介/我的部落…），补点“设置”标签
+            self.ctx.actions.tap(*self.SETTINGS_TAB)
+            if self._wait_state(GameState.SETTINGS, 5):
                 return True
             if attempt == 0:
                 logger.warning("点击大本营图标未打开设置页，重试")

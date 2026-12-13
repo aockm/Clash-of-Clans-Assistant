@@ -29,9 +29,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="独立加入部落助手")
     parser.add_argument("--config", default=str(Path(__file__).with_name("config.yaml")))
     parser.add_argument("--bot-config", default="config/bot.yaml",
-                        help="复用原 bot 的账号列表和切号配置")
+                        help="切号用的原 bot 配置（账号状态/视频流）")
     parser.add_argument("--tag", default=None, help="覆盖配置里的部落标签，例如 #2LVVJ2Y9J")
-    parser.add_argument("--accounts", default=None, help="逗号分隔的账号名，留空用 bot.yaml 名单")
+    parser.add_argument("--accounts", default=None,
+                        help="逗号分隔的账号名，覆盖配置里的 accounts.names")
     args = parser.parse_args()
 
     raw = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
@@ -51,10 +52,12 @@ def main() -> None:
     runner = ClanJoinRunner(adb, raw)
 
     bot_config = load_config(args.bot_config)
+    accounts_cfg = raw.get("accounts") or {}
     if args.accounts is not None:
         names = [item.strip() for item in args.accounts.split(",") if item.strip()]
-    elif bot_config.accounts.enabled:
-        names = list(bot_config.accounts.names)
+    elif accounts_cfg.get("enabled", True):
+        names = [str(item).strip() for item in accounts_cfg.get("names") or []
+                 if str(item).strip()]
     else:
         names = []
 

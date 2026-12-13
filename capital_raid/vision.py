@@ -76,23 +76,29 @@ def _badge_count(roi: np.ndarray, x: int, y: int, w: int, h: int) -> int | None:
     return int(digits.pop()) if len(digits) == 1 else None
 
 
-def attack_entry(frame: np.ndarray, box: list[int]) -> tuple[int, tuple[int, int]] | None:
-    """定位红色次数标记，返回可确认的次数和对应气球点击点。"""
+def attack_entry(frame: np.ndarray, box: list[int],
+                 zoom: int = 2) -> tuple[int | None, tuple[int, int]] | None:
+    """定位红色次数标记，返回次数和气球点击点。
+
+    先把搜索区域放大 zoom 倍再找：入口标记只有 50×36 像素，放大后形状和数字
+    都更清楚（等同拖完地图把入口放大观察）。找到标记但数字读不出来时次数返回
+    None，仍然带出气球位置，让上层进都城后用地图上的剩余次数徽章判断。
+    """
     x1, y1, _, _ = box
-    roi = _roi(frame, box)
+    roi = cv2.resize(_roi(frame, box), None, fx=zoom, fy=zoom,
+                     interpolation=cv2.INTER_CUBIC)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     mask = cv2.bitwise_or(cv2.inRange(hsv, (0, 100, 90), (12, 255, 255)),
                           cv2.inRange(hsv, (168, 100, 90), (179, 255, 255)))
     _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
     for x, y, w, h, area in sorted(stats[1:], key=lambda item: item[4], reverse=True):
-        if not (35 <= w <= 70 and 25 <= h <= 55 and area >= 500
-                and 1.0 <= w / h <= 2.2):
+        if not (35 * zoom <= w <= 70 * zoom and 25 * zoom <= h <= 55 * zoom
+                and area >= 500 * zoom * zoom and 1.0 <= w / h <= 2.2):
             continue
         if cv2.countNonZero(mask[y:y + h, x:x + w]) / (w * h) < 0.45:
             continue
-        count = _badge_count(roi, x, y, w, h)
-        if count is not None:
-            return count, (int(x1 + x + w // 2), int(y1 + y + 100))
+        return (_badge_count(roi, x, y, w, h),
+                (int(x1 + (x + w // 2) / zoom), int(y1 + (y + h // 2) / zoom) + 100))
     return None
 
 
@@ -166,6 +172,47 @@ def badge_changed(before: np.ndarray, after: np.ndarray) -> bool:
     a = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
     b = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
     return float(np.mean(cv2.absdiff(a, b))) > 5.0
+
+
+def raid_end_visible(frame: np.ndarray, box: list[int]) -> bool:
+    """突袭结束的“恭喜/最新进度”弹窗：底部有绿色“下次突袭”按钮。"""
+    roi = _roi(frame, box)
+    if roi.size == 0:
+        return False
+    mask = cv2.inRange(cv2.cvtColor(roi, cv2.COLOR_BGR2HSV),
+                       (35, 80, 80), (90, 255, 255))
+    return cv2.countNonZero(mask) / mask.size > 0.5
+
+
+def count_badge_present(frame: np.ndarray, box: list[int]) -> bool:
+    """剩余次数徽章是不是还在；次数用完后徽章会整个消失。"""
+    roi = _roi(frame, box)
+    if roi.size == 0:
+        return False
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    mask = cv2.bitwise_or(cv2.inRange(hsv, (0, 100, 90), (12, 255, 255)),
+                          cv2.inRange(hsv, (168, 100, 90), (179, 255, 255)))
+    return cv2.countNonZero(mask) / mask.size > 0.3
+
+
+def raid_count(frame: np.ndarray, box: list[int]) -> int | None:
+    """右侧“突袭信息”徽章上的数字＝剩余进攻次数；徽章右侧还有把金剑，box 要只框数字。"""
+    roi = _roi(frame, box)
+    if roi.size == 0:
+        return None
+    digits = set()
+    for scale in (6, 8, 10):
+        big = cv2.resize(roi, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        gray = cv2.cvtColor(big, cv2.COLOR_BGR2GRAY)
+        images = [gray, cv2.threshold(gray, 0, 255,
+                                      cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]]
+        for image in images:
+            for mode in (7, 8, 10, 13):
+                text = pytesseract.image_to_string(
+                    image, config=f"--psm {mode} -c tessedit_char_whitelist=0123456789")
+                if re.fullmatch(r"\d", text.strip()):
+                    digits.add(text.strip())
+    return int(digits.pop()) if len(digits) == 1 else None
 
 
 def battle_visible(frame: np.ndarray, card_start: list[int], pitch: int) -> bool:

@@ -42,6 +42,9 @@ pip install adbutils opencv-python numpy pytesseract pyyaml redis av wetest-scrc
 cd Clash-of-Clans-Assistant
 source .venv/bin/activate
 python main.py
+
+python -m clan_join
+python -m capital_raid
 ```
 
 - 首次启动立即执行一轮，之后按 `schedule` 配置的启动点自动进入下一轮。

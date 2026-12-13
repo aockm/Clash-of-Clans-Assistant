@@ -12,6 +12,12 @@ RESULT_BOX = [340, 300, 1270, 420]        # 搜索结果第一条卡片
 CLAN_PAGE_BOX = [340, 150, 1250, 430]     # 部落信息页的横幅+地图区域
 ACTION_BUTTON_BOX = [1090, 455, 1290, 520]  # 部落信息页右下角“加入/退出”按钮
 
+# 以下为部落都城相关 ROI
+CAPITAL_BADGE_BOX = [1440, 520, 1530, 600]   # 都城视图右下角“突袭地图”红色徽章
+CAPITAL_UPGRADE_BOX = [745, 590, 855, 660]   # 建筑面板里的“升级”按钮
+CAPITAL_DIALOG_BOX = [560, 190, 1070, 395]   # 升级确认弹窗的浅灰正文区
+CAPITAL_CONTRIBUTE_BOX = [1015, 590, 1185, 668]  # 弹窗底部“贡献”绿色按钮
+
 
 def _roi(frame: np.ndarray, box: list[int]) -> np.ndarray:
     x1, y1, x2, y2 = box
@@ -81,3 +87,23 @@ def action_state(frame: np.ndarray) -> str:
     if _red_ratio(frame, ACTION_BUTTON_BOX) > 0.25:
         return "red"
     return "gray"
+
+
+def capital_visible(frame: np.ndarray) -> bool:
+    """部落都城视图：右下角有红色“突袭地图”次数徽章。"""
+    return _red_ratio(frame, CAPITAL_BADGE_BOX) > 0.2
+
+
+def capital_upgrade_panel(frame: np.ndarray) -> bool:
+    """点了升级项目后选中的建筑面板：底部“升级”按钮是亮色。"""
+    return float(_hsv(frame, CAPITAL_UPGRADE_BOX)[:, :, 2].mean()) > 165
+
+
+def capital_dialog(frame: np.ndarray) -> bool:
+    """升级确认弹窗：居中浅灰底。"""
+    return float(_hsv(frame, CAPITAL_DIALOG_BOX)[:, :, 2].mean()) > 185
+
+
+def capital_contribute_enabled(frame: np.ndarray) -> bool:
+    """弹窗里的“贡献”按钮：绿色=该账号还有都城金币可贡献，变灰即没金币。"""
+    return _green_ratio(frame, CAPITAL_CONTRIBUTE_BOX) > 0.25
