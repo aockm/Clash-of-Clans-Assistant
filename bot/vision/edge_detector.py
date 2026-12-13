@@ -13,6 +13,11 @@ class RedZoneEdgeDetector:
     LOWER_RED3 = np.array([165, 130, 110])
     UPPER_RED3 = np.array([180, 255, 255])
 
+    # 真正的红区盖住整个敌方基地，至少上万像素（最小缩放实测约 3 万）；
+    # 金币/圣水条、红色按钮、建筑上的红色装饰只有两三千像素。
+    # 低于这个面积一律当“红区没显示出来”，否则会把这些 UI 当成红区
+    MIN_ZONE_AREA = 12000
+
     def _red_mask(self, frame: np.ndarray, map_bottom: int) -> np.ndarray:
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv, self.LOWER_RED1, self.UPPER_RED1) | \
@@ -52,14 +57,18 @@ class RedZoneEdgeDetector:
             carry = (carry + seg) % spacing
         return out
 
+    def zone_area(self, frame: np.ndarray, map_bottom: int = 365) -> int:
+        """最大红区连通域的面积：红区真的显示出来时是上万像素的大块。"""
+        return cv2.countNonZero(
+            self._outer_component(self._red_mask(frame, map_bottom)))
+
     def boundary_points(self, frame: np.ndarray, margin: int = 40,
                         map_bottom: int = 365, spacing: int = 45) -> list[tuple[int, int]]:
         """红区外扩后取外边界（凸包），按周边顺序返回可部署点。"""
-        mask = self._red_mask(frame, map_bottom)
-        if cv2.countNonZero(mask) < 500:
+        mask = self._outer_component(self._red_mask(frame, map_bottom))
+        if cv2.countNonZero(mask) < self.MIN_ZONE_AREA:
             return []
 
-        mask = self._outer_component(mask)
         kernel = np.ones((margin, margin), np.uint8)
         dilated = cv2.dilate(mask, kernel, iterations=1)
 
@@ -82,7 +91,7 @@ class RedZoneEdgeDetector:
         count 个点铺开，尽量覆盖基地内部的建筑群。
         """
         mask = self._outer_component(self._red_mask(frame, map_bottom))
-        if cv2.countNonZero(mask) < 500:
+        if cv2.countNonZero(mask) < self.MIN_ZONE_AREA:
             return []
         if inset > 1:
             eroded = cv2.erode(mask, np.ones((inset, inset), np.uint8))

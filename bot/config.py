@@ -122,6 +122,8 @@ class BattleEndConfig:
     stable_samples: int = 3
     stall_seconds: int = 25
     history_size: int = 10
+    hero_ability_interval: float = 5.0    # 下完兵后每隔多久看一眼英雄技能
+    hero_ability_saturation: float = 55.0  # 英雄卡平均饱和度低于它视为技能已用（变灰）
 
 
 @dataclass

@@ -5,7 +5,7 @@ import numpy as np
 
 from bot.features.base import Feature
 from bot.states.base import GameState
-from bot.vision.card_reader import occupied_cards
+from bot.vision.card_reader import card_saturation, occupied_cards, slot_center
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +38,43 @@ class Finisher(Feature):
         if self.ctx.classifier.classify(frame).state != GameState.BATTLE:
             return False
 
+        if self._use_hero_abilities(frame):
+            return True
+
         if self._is_war_battle():
             return self._wait_natural_end(frame)
         return self._early_end(frame)
+
+    def _use_hero_abilities(self, frame: np.ndarray) -> bool:
+        """兵种/法术下完后每隔几秒看一眼英雄技能：卡牌还是彩色说明没放，点掉。
+
+        技能放过后英雄卡会整张变灰，所以只点平均饱和度仍然偏高的那几张；
+        全部变灰（或没有英雄）时什么都不做。每张卡最多试两次：技能放了但卡牌
+        没变灰（或本来就点不动）时不会一直每 5 秒戳一次，白占点击。
+        """
+        slots = self.ctx.flags.get("hero_slots") or []
+        if not slots:
+            return False
+        cfg = self.ctx.config.battle_end
+        now = time.time()
+        if now - self.ctx.flags.get("hero_ability_at", 0.0) < cfg.hero_ability_interval:
+            return False
+        self.ctx.flags["hero_ability_at"] = now
+
+        tries = self.ctx.flags.setdefault("hero_ability_tries", {})
+        deploy = self.ctx.config.deploy
+        ready = [i for i in slots
+                 if tries.get(i, 0) < 2
+                 and card_saturation(frame, slot_center(deploy, i))
+                 >= cfg.hero_ability_saturation]
+        if not ready:
+            return False
+        for i in ready:
+            tries[i] = tries.get(i, 0) + 1
+            logger.info("英雄技能还没放（卡牌仍彩色），点击卡牌释放（槽位 %d，第 %d 次）",
+                        i, tries[i])
+            self.ctx.actions.tap(*slot_center(deploy, i))
+        return True
 
     def _is_war_battle(self) -> bool:
         flags = self.ctx.flags

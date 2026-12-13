@@ -28,6 +28,18 @@ def card_present(frame: np.ndarray, center: tuple[int, int],
     return cv2.countNonZero(blue) / blue.size >= ratio
 
 
+def card_saturation(frame: np.ndarray, center: tuple[int, int],
+                    size: tuple[int, int] = CARD_SIZE) -> float:
+    """卡牌区域的平均饱和度：英雄技能没用过是彩色，用过后整张卡变灰。"""
+    w, h = size
+    cx, cy = center
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    roi = hsv[max(0, cy - h // 2):cy + h // 2, max(0, cx - w // 2):cx + w // 2]
+    if roi.size == 0:
+        return 0.0
+    return float(roi[:, :, 1].mean())
+
+
 def slot_center(deploy_cfg, index: int) -> tuple[int, int]:
     """第 index 个卡槽中心坐标（index 从 0 起，从左到右）。"""
     return (deploy_cfg.card_slot_start[0] + index * deploy_cfg.card_slot_pitch,
