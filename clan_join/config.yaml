@@ -5,9 +5,10 @@ device:
   touch_scale: 1.0
 
 clan:
-  tag: "#2LVVJ2Y9J"          # 要加入的部落标签，必须以 # 开头
+  tag: "#2J29R0J9J"          # 要加入的部落标签，必须以 # 开头
   leave_current: true        # 弹出“退出当前部落”确认框时点确定
-
+#2J29R0J9J  -- 1级
+#2LVVJ2Y9J  -- 5级
 accounts:                    # 要让哪些账号加入该部落
   enabled: true
   names:                     # 名字要和 config/bot.yaml 里的账号名一致；留空则只处理当前账号
@@ -39,15 +40,23 @@ clan_page:                   # 搜索到的部落信息页
   action_button: [1192, 489] # 底部“加入/退出”按钮
 
 capital:                     # 加入部落后进都城：点“部落都城”第一项升级并贡献金币
-  enabled: true             # 开关：true 才在加入后执行这一步
+  enabled: false             # 开关：true 才在加入后执行这一步
   timeout: 12                # 等待都城视图/面板/弹窗的上限（秒）
+  rounds: 8                  # 单账号最多贡献几次（一次投出当前全部金币，升级完成后接着投下一项）
   template: assets/templates/clan_capital_airship.png  # 飞艇上的单个红气球（被边缘裁掉也能认）
   entry:                     # 找飞艇：看不到就按下面方向拖地图，每拖一次重新匹配
     swipe: [650, 520, 1450, 180]
     swipe_ms: 700
     pan_wait: 2.0
-    looks: 5                 # 最多看 5 次（第 1 次不动地图）
-    threshold: 0.7           # 模板匹配分数阈值
+    looks: 5                 # 沿 swipe 方向最多看 5 次（第 1 次不动地图）
+    sweep: [1450, 360, 650, 360]   # 拖到底还看不到时，沿海岸横向扫（镜头往右）
+    sweeps: 3
+    threshold: 0.75          # 模板匹配分数阈值
+    scales: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]  # 各账号镜头缩放下都试一遍
+    zoom:                    # 拖完还找不到就双指放大画面再找（走 scrcpy 控制通道）
+      center: [800, 360]
+      gap: [100, 700]        # 两指间距由小变大＝放大
+      times: 1
   view:
     label: [820, 52]         # 都城视图顶部中间“部落都城”
     first_item: [790, 155]   # “优先升级的项目”列表第一行

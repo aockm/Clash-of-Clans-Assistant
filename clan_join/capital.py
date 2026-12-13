@@ -11,6 +11,11 @@ import numpy as np
 from . import vision
 from .adb import AdbDevice
 
+try:
+    from capital_raid.touch import ScrcpyTouch
+except Exception:  # scrcpy 不可用时只跳过“双指放大”兜底
+    ScrcpyTouch = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -59,40 +64,106 @@ class CapitalUpgrader:
         self._wait(vision.capital_visible, "进入部落都城")
 
     def _find_airship(self) -> tuple[int, int]:
-        """默认视角看不到飞艇就按配置方向拖地图，每拖一次重新模板匹配。"""
-        x1, y1, x2, y2 = self.entry["swipe"]
-        looks = int(self.entry.get("looks", 5))
-        for attempt in range(looks):
+        """先看当前视角 → 按方向拖地图 → 沿海岸横扫 → 最后双指放大再看。"""
+        found = self._match(self.adb.screenshot())
+        if found is not None:
+            return found
+
+        found = self._pan(self.entry["swipe"],
+                          max(0, int(self.entry.get("looks", 5)) - 1), "拖动地图再找")
+        if found is not None:
+            return found
+
+        sweep = self.entry.get("sweep")
+        if sweep:
+            found = self._pan(tuple(sweep), int(self.entry.get("sweeps", 3)),
+                              "沿海岸横向找")
+            if found is not None:
+                return found
+
+        found = self._zoom_and_look()
+        if found is not None:
+            return found
+        raise CapitalSkipped("拖动地图后没找到部落都城飞艇（可能大本营不足 6 级或部落在打突袭）")
+
+    def _pan(self, swipe: tuple[int, int, int, int] | list[int], times: int,
+             description: str) -> tuple[int, int] | None:
+        x1, y1, x2, y2 = swipe
+        swipe_ms = int(self.entry.get("swipe_ms", 700))
+        wait = float(self.entry.get("pan_wait", 2.0))
+        for attempt in range(times):
+            logger.info("%s（%d/%d）", description, attempt + 1, times)
+            self.adb.swipe(x1, y1, x2, y2, swipe_ms)
+            time.sleep(wait)
             found = self._match(self.adb.screenshot())
             if found is not None:
                 return found
-            if attempt == looks - 1:
-                break
-            logger.info("当前视角没看到飞艇，拖动地图再找（%d/%d）", attempt + 1, looks - 1)
-            self.adb.swipe(x1, y1, x2, y2, int(self.entry.get("swipe_ms", 700)))
-            time.sleep(float(self.entry.get("pan_wait", 2.0)))
-        raise CapitalSkipped("拖动地图后没找到部落都城飞艇（可能大本营不足 6 级或部落在打突袭）")
+        return None
+
+    def _zoom_and_look(self) -> tuple[int, int] | None:
+        """双指放大画面（adb 只能单指，得走 scrcpy 控制通道），放完再匹配一次。"""
+        zoom = self.entry.get("zoom") or {}
+        if not zoom or ScrcpyTouch is None:
+            return None
+        touch = ScrcpyTouch(self.adb.serial)
+        center = list(zoom.get("center", [800, 360]))
+        start_gap, end_gap = zoom.get("gap", [100, 700])
+        for attempt in range(int(zoom.get("times", 1))):
+            if not touch.pinch(center, start_gap, end_gap):
+                return None
+            time.sleep(1.5)
+            logger.info("双指放大后重新找飞艇（%d）", attempt + 1)
+            found = self._match(self.adb.screenshot())
+            if found is not None:
+                return found
+        return None
 
     def _match(self, frame: np.ndarray) -> tuple[int, int] | None:
-        result = cv2.matchTemplate(frame, self.template, cv2.TM_CCOEFF_NORMED)
-        _, score, _, location = cv2.minMaxLoc(result)
-        if score < float(self.entry.get("threshold", 0.6)):
+        """多尺度匹配：每个账号的镜头缩放不一定相同。"""
+        best_score = 0.0
+        best_point = None
+        threshold = float(self.entry.get("threshold", 0.75))
+        for scale in self.entry.get("scales", [1.0]):
+            template = self.template
+            if abs(float(scale) - 1.0) > 1e-3:
+                template = cv2.resize(self.template, None, fx=float(scale),
+                                      fy=float(scale), interpolation=cv2.INTER_AREA)
+            if template.shape[0] >= frame.shape[0] or template.shape[1] >= frame.shape[1]:
+                continue
+            result = cv2.matchTemplate(frame, template, cv2.TM_CCOEFF_NORMED)
+            _, score, _, location = cv2.minMaxLoc(result)
+            if score > best_score:
+                height, width = template.shape[:2]
+                best_score = score
+                best_point = (location[0] + width // 2, location[1] + height // 2)
+        if best_score < threshold:
             return None
-        height, width = self.template.shape[:2]
-        return location[0] + width // 2, location[1] + height // 2
+        return best_point
 
-    # ---------- 升级第一项 ----------
-    def _upgrade_first_item(self) -> None:
-        self._open_first_item()
-        self.adb.tap(*self.view["upgrade"])
-        self._wait(vision.capital_dialog, "出现升级确认弹窗")
-        if not vision.capital_contribute_enabled(self.adb.screenshot()):
-            self._close_and_leave()
-            raise CapitalSkipped("该账号没有可贡献的都城金币")
-        logger.info("点“贡献”，把该账号的都城金币投进第一项升级")
-        self.adb.tap(*self.view["contribute"])
-        time.sleep(1.5)
-        self._close_and_leave()
+    # ---------- 贡献金币 ----------
+    def _contribute_until_empty(self) -> int:
+        """一轮贡献 250 不够就继续：升级完成后第一项会换下一个项目，再点开接着投。
+
+        返回实际贡献次数；0 表示该账号没有都城金币可投。
+        """
+        rounds = int(self.cfg.get("rounds", 8))
+        contributed = 0
+        for _ in range(rounds):
+            frame = self.adb.screenshot()
+            if not vision.capital_dialog(frame):
+                self._open_first_item()
+                self.adb.tap(*self.view["upgrade"])
+                self._wait(vision.capital_dialog, "出现升级确认弹窗")
+                frame = self.adb.screenshot()
+            if not vision.capital_contribute_enabled(frame):
+                break
+            logger.info("第 %d 次贡献都城金币", contributed + 1)
+            self.adb.tap(*self.view["contribute"])
+            contributed += 1
+            time.sleep(2.0)
+        else:
+            logger.warning("达到单账号贡献上限 %d 次，停止贡献", rounds)
+        return contributed
 
     def _open_first_item(self) -> None:
         """点“部落都城”再点列表第一行；列表没弹出来就重试一次。"""

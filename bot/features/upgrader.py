@@ -39,6 +39,8 @@ class Upgrader(Feature):
     STORAGE_ELIXIR_EXCLUDE = "集"      # “圣水收集器”不是仓库，排除
     STORAGE_VOTES = 2                  # 关键词至少命中几个识别变体才算数
     STORAGE_TOLERANCE = 20             # 名称行与货币图标行的 y 容差（视频像素）
+    # 当前屏没认到仓库（多半排在列表靠下）就下滑一屏再看一次（视频坐标 x, 起点 y, 终点 y）
+    STORAGE_SCROLL = (1094, 480, 170)
     ARMY_ICON_ROI = (1060, 40, 220, 500)  # 军队升级页的货币图标列更靠左
     CLOCK_ICON = "upgrade_clock_icon"  # 仅在“升级中”的行上出现（可升级行是普通时钟）
     CLOCK_ROI = (1180, 24, 100, 530)   # 秒表图标列
@@ -291,7 +293,11 @@ class Upgrader(Feature):
             self._read_buildings(frame, getattr(self.ctx, "account_name", None))
             # 仓库优先：整轮只识别一次（OCR 较慢），记下行位置供后面排序
             if cfg.storage_first:
-                flags["upgrade_storage_ys"] = self._locate_storages(frame)
+                storage = self._locate_storages(frame)
+                if not storage:
+                    # 仓库常排在列表靠下，下滑一屏再认一次；还认不到就按原顺序升
+                    frame, storage = self._scroll_to_storages(frame)
+                flags["upgrade_storage_ys"] = storage
 
         if disabled or flags.get("upgrade_done"):
             # 升级真的开始了，列表会重排，之前记的行号作废
@@ -392,6 +398,18 @@ class Upgrader(Feature):
             logger.info("仓库优先：列表里没识别到储金罐/圣水瓶行（%d 行已识别）",
                         len(rows))
         return found
+
+    def _scroll_to_storages(self, frame: np.ndarray
+                            ) -> tuple[np.ndarray, list[int]]:
+        """当前屏没认出仓库：下滑一屏再认一次，认不到就返回空（照常按列表顺序升级）。"""
+        x, y_from, y_to = self.STORAGE_SCROLL
+        logger.info("仓库优先：当前屏没有储金罐/圣水瓶，下滑一屏再找")
+        self.ctx.actions.swipe(x, y_from, x, y_to, 0.6)
+        time.sleep(0.8)          # 等滚动惯性停下，行位置稳定后再识别
+        latest = self.ctx.frames.get_latest()
+        if latest is None:
+            return frame, []
+        return latest, self._locate_storages(latest)
 
     def _storage_first(self, rows: list[tuple[int, str]],
                        flags: dict) -> list[tuple[int, str]]:
