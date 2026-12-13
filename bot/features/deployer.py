@@ -9,6 +9,7 @@ from bot.features.base import Feature
 from bot.states.base import GameState
 from bot.vision.card_reader import (card_kind, card_present, occupied_cards,
                                      slot_center)
+from bot.vision.event_reward import pick_reward
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,10 @@ class Deployer(Feature):
             center = slot_center(cfg, i)
             self.ctx.actions.tap(*center)
             self.ctx.actions.tap(*edge_points[0])
+
+        # 下兵途中可能弹出活动奖励弹窗，点击会落在弹窗的奖励卡上，
+        # 导致某张兵种卡停在下到一半的状态，这里核对后补下
+        frame = self._finish_troops(frame, cfg, troops, edge_points)
 
         # 法术：丢在基地内部散点，而不是和兵种一样铺边界
         self._deploy_spells(spells, cfg, base_center, edge_points)
@@ -221,21 +226,104 @@ class Deployer(Feature):
             spells = [i for i in count if i >= cfg.spell_slot_start]
         return troops, heroes, spells
 
+    def _finish_troops(self, frame: np.ndarray, cfg, troops: list[int],
+                       points: list[tuple[int, int]]) -> np.ndarray:
+        """兵种下完后核对一次：仍占着卡槽的兵种卡还没下完，关掉弹窗再补下。
+
+        战斗中会弹“选择一项奖励”，弹窗盖住画面时点击落在奖励卡上，
+        那张兵种卡就停在下到一半的状态，整轮兵种白下。
+        补下最多走两遍：被打断时卡牌可能仍处于选中态，第一遍点卡槽反而
+        会取消选中（这一遍白跑），第二遍重新选中才能真正把兵下出去。
+        """
+        frame = self._close_reward_popup(frame)
+        for attempt in range(2):
+            rest = [i for i in troops if card_present(frame, slot_center(cfg, i))]
+            if not rest:
+                break
+            logger.info("兵种没下完（第 %d 次补下）：槽位 %s", attempt + 1, rest)
+            for i in rest:
+                center = slot_center(cfg, i)
+                self.ctx.actions.tap(*center)
+                self._tap_until_empty(center, points, cfg.max_rounds)
+            frame = self.ctx.frames.get_latest() or frame
+        return frame
+
+    def _close_reward_popup(self, frame: np.ndarray) -> np.ndarray:
+        """活动奖励弹窗挡在战斗画面上时先点掉，返回处理后的画面。"""
+        if not self.ctx.config.event_reward.enabled:
+            return frame
+        for _ in range(2):
+            picked = pick_reward(frame, self.ctx.matcher)
+            if picked is None:
+                break
+            x, y, reason = picked
+            logger.info("兵种部署：活动奖励弹窗挡画面，按%s关掉 (%d, %d)",
+                        reason, x, y)
+            self.ctx.actions.tap(x, y)
+            time.sleep(1.0)
+            latest = self.ctx.frames.get_latest()
+            if latest is not None:
+                frame = latest
+        return frame
+
     def _deploy_spells(self, slots: list[int], cfg, base_center,
                        points: list[tuple[int, int]]) -> None:
-        """法术丢在基地内部散点，而非边界外沿（否则会空放）。
+        """法术砸在敌方建筑上，而不是沿边界散点空放。
 
-        以红区边界点为基准向基地中心收缩，得到一圈内侧散点；
-        每张法术卡选定后沿这些散点连点直到该卡耗尽。
+        落点前先把地图缩到最小、把基地拖回画面中间，再从红区（红区盖住的
+        就是敌方基地，建筑都在里面）内部取散点；红区没显示时退回老办法。
         """
         if not slots:
             return
-        targets = self._spell_targets(base_center, points, cfg)
-        logger.info("部署法术 %d 张，散点 %d 个", len(slots), len(targets))
+        center, targets = self._spell_view(cfg)
+        if not targets:
+            logger.info("法术：没认出红区内部落点，退回边界点向中心收缩")
+            targets = self._spell_targets(center or base_center, points, cfg)
+        logger.info("部署法术 %d 张，落点 %d 个", len(slots), len(targets))
         for i in slots:
-            center = slot_center(cfg, i)
-            self.ctx.actions.tap(*center)
-            self._tap_until_empty(center, targets, cfg.max_rounds)
+            card = slot_center(cfg, i)
+            self.ctx.actions.tap(*card)
+            self._tap_until_empty(card, targets, cfg.max_rounds)
+
+    def _spell_view(self, cfg) -> tuple[tuple[int, int] | None,
+                                        list[tuple[int, int]]]:
+        """法术前调整视角：缩小地图 → 基地拖到中间 → 在基地内部取落点。"""
+        frame = self.ctx.frames.get_latest()
+        if frame is None:
+            return None, []
+        frame = self._zoom_out(frame, force=True)
+        center = self.ctx.edge_detector.red_centroid(frame, cfg.map_bottom)
+        center = center or self.ctx.flags.get("base_center")
+        self._center_base(frame, center, cfg)
+        latest = self.ctx.frames.get_latest()
+        if latest is not None:
+            frame = latest
+        targets = self.ctx.edge_detector.interior_points(
+            frame, cfg.map_bottom, cfg.spell_target_count, cfg.spell_inset)
+        if not targets:
+            # 红区这会儿可能收起来了：点一下敌方建筑让它重新出现再算一次
+            self._reveal_boundary()
+            latest = self.ctx.frames.get_latest()
+            if latest is not None:
+                frame = latest
+                center = (self.ctx.edge_detector.red_centroid(frame, cfg.map_bottom)
+                          or center)
+                targets = self.ctx.edge_detector.interior_points(
+                    frame, cfg.map_bottom, cfg.spell_target_count, cfg.spell_inset)
+        return center, targets
+
+    def _center_base(self, frame: np.ndarray, center, cfg) -> None:
+        """把基地质心拖到可见地图区域的中间，保证法术落点都在画面里。"""
+        if not center:
+            return
+        cx, cy = center
+        tx, ty = frame.shape[1] // 2, cfg.map_bottom // 2
+        dx, dy = tx - cx, ty - cy
+        if abs(dx) <= 40 and abs(dy) <= 30:
+            return
+        logger.info("法术：基地拖到画面中间 (%d, %d) → (%d, %d)", cx, cy, tx, ty)
+        self.ctx.actions.swipe(cx, cy, cx + dx, cy + dy, self.RECENTER_DURATION)
+        time.sleep(1.0)
 
     @staticmethod
     def _spell_targets(base_center, points: list[tuple[int, int]],
@@ -250,13 +338,14 @@ class Deployer(Feature):
                  int(cy + (py - cy) * cfg.spell_inner_ratio))
                 for px, py in sampled]
 
-    def _zoom_out(self, frame: np.ndarray) -> np.ndarray:
+    def _zoom_out(self, frame: np.ndarray, force: bool = False) -> np.ndarray:
         """进入敌方村庄先双指捏合缩小地图，确保整个村庄可见再做部署。
 
         部落战从战争地图进战斗时视角更近，捏合一次不一定到最小缩放，
         所以连续捏合几次（已到最小缩放时多点一次不会再变小）。
+        force=True 用于法术阶段再确认一次已缩到最小。
         """
-        if self.ctx.flags.get("battle_zoomed"):
+        if self.ctx.flags.get("battle_zoomed") and not force:
             return frame
         touch = self.ctx.touch
         if touch is None:

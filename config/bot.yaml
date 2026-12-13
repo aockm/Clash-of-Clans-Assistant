@@ -33,6 +33,7 @@ deploy:
   max_recenter: 3             # 底部边界被遮挡时，最多向下拖动地图的次数
   spell_target_count: 6       # 每张法术卡的散点落点数量
   spell_inner_ratio: 0.6      # 落点从红区边界向基地中心收缩的比例（0~1）
+  spell_inset: 26             # 红区内部取落点向内缩的像素，避开围墙外空地
   edge_mode: random           # 沿边下兵：random=随机挑相邻两条边，fixed=用 edge_pair
   edge_pair: [left, bottom]   # edge_mode=fixed 时生效，必须相邻（left/right 与 top/bottom 各取一）
   edge_tolerance: 55          # 判定点属于某条边时，离红区包围盒边界多远以内算

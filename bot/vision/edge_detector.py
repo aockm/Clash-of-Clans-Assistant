@@ -73,6 +73,35 @@ class RedZoneEdgeDetector:
                   if 10 < p[0] < w - 10 and 10 < p[1] < map_bottom - 5]
         return points
 
+    def interior_points(self, frame: np.ndarray, map_bottom: int = 365,
+                        count: int = 6, inset: int = 26
+                        ) -> list[tuple[int, int]]:
+        """红区内部的散点：红区盖住的就是敌方基地，建筑都落在这一片里。
+
+        先把红区边界腐蚀掉一圈（避开围墙外的空地），再用最远点采样把
+        count 个点铺开，尽量覆盖基地内部的建筑群。
+        """
+        mask = self._outer_component(self._red_mask(frame, map_bottom))
+        if cv2.countNonZero(mask) < 500:
+            return []
+        if inset > 1:
+            eroded = cv2.erode(mask, np.ones((inset, inset), np.uint8))
+            if cv2.countNonZero(eroded) > 0:
+                mask = eroded
+        ys, xs = np.nonzero(mask)
+        if len(xs) == 0:
+            return []
+        cand = np.column_stack((xs, ys)).astype(np.float32)
+        if len(cand) > 2000:          # 像素级候选太多，均匀抽稀后再算距离
+            cand = cand[:: max(1, len(cand) // 2000)]
+        mid = cand.mean(axis=0)
+        chosen = [cand[int(((cand - mid) ** 2).sum(axis=1).argmin())]]
+        while len(chosen) < count:
+            dist = ((cand[:, None, :] - np.array(chosen, dtype=np.float32)[None, :, :])
+                    ** 2).sum(axis=2).min(axis=1)
+            chosen.append(cand[int(dist.argmax())])
+        return [(int(p[0]), int(p[1])) for p in chosen]
+
     def red_centroid(self, frame: np.ndarray,
                      map_bottom: int = 365) -> tuple[int, int] | None:
         """红区质心，约等于基地中心，可作为"点建筑"的默认落点。"""

@@ -60,6 +60,7 @@ class DeployConfig:
     max_recenter: int = 3
     spell_target_count: int = 6      # 每张法术卡的散点落点数量
     spell_inner_ratio: float = 0.6   # 落点从红区边界向基地中心收缩的比例（0~1）
+    spell_inset: int = 26            # 在红区内部取落点时向内缩的像素，避开围墙外空地
     edge_mode: str = "random"        # 沿边下兵：random=随机挑相邻两条边，fixed=按 edge_pair
     edge_pair: list[str] = field(
         default_factory=lambda: ["left", "bottom"])  # 必须是相邻两条边
