@@ -34,11 +34,13 @@ class FallbackHandler(StateHandler):
         self._unknown_since: float | None = None
         self._restart_until = 0.0
         self._close_at = 0.0
+        self._close_tried = False
 
     def reset(self) -> None:
         self._attempts = 0
         self._unknown_since = None
         self._close_at = 0.0
+        self._close_tried = False
 
     def on_enter(self, frame: np.ndarray) -> GameState | None:
         now = time.time()
@@ -56,7 +58,8 @@ class FallbackHandler(StateHandler):
                 self.ctx.actions.tap(*m.center)
                 self._unknown_since = None
                 return None
-        if self._tap_close(frame, now):
+        # 先找弹窗右上角的红色叉号点掉；点完还认不出画面前，不急着发邮件
+        if not self._close_tried and self._tap_close(frame, now):
             self._unknown_since = None
             return None
         # 加载/动画中会连续出现 UNKNOWN；超过阈值说明游戏可能崩了/被切后台，重启它。
@@ -66,18 +69,24 @@ class FallbackHandler(StateHandler):
         limit = self.BATTLE_RESTART_AFTER if in_battle else self.RESTART_AFTER
         if self._unknown_since is None:
             self._unknown_since = now
-        elif now - self._unknown_since >= limit:
-            self._dump_unknown(frame)
-            logger.warning("连续 %.0f 秒未识别出游戏画面（%s），重启游戏",
-                           now - self._unknown_since,
-                           "战斗中，等战斗结束超时" if in_battle else "非战斗")
-            self._restart_game()
-            self._unknown_since = None
-            self._restart_until = now + self.RESTART_WAIT
+            return None
+        if now - self._unknown_since < limit:
+            return None
+
+        # 没有红叉可点（或点了也没用）且一直认不出画面：这时候才发告警邮件并重启
+        self._dump_unknown(
+            frame, f"连续 {now - self._unknown_since:.0f} 秒未识别出游戏画面，已重启游戏。")
+        logger.warning("连续 %.0f 秒未识别出游戏画面（%s），重启游戏",
+                       now - self._unknown_since,
+                       "战斗中，等战斗结束超时" if in_battle else "非战斗")
+        self._restart_game()
+        self._unknown_since = None
+        self._close_tried = False
+        self._restart_until = now + self.RESTART_WAIT
         return None
 
     def _tap_close(self, frame: np.ndarray, now: float) -> bool:
-        """认不出画面时找弹窗右上角的红色叉号，点掉后回头再识别一次。
+        """先找弹窗右上角的红色叉号点掉，点完还是认不出画面才发告警邮件。
 
         这类弹窗内容五花八门（联赛等级提升、部落都城战报等），但关闭按钮
         都是同一个红色叉号。先搜画面上部（弹窗都在上方），再搜整屏兜底。
@@ -94,10 +103,15 @@ class FallbackHandler(StateHandler):
                         m.center, m.score)
             self.ctx.actions.tap(*m.center)
             self._close_at = now
+            self._close_tried = True
             time.sleep(0.6)
             latest = self.ctx.frames.get_latest()
-            if latest is not None:
-                state = self.ctx.classifier.classify(latest).state
+            state = None if latest is None else self.ctx.classifier.classify(latest).state
+            if state is None or state in (GameState.UNKNOWN, GameState.POPUP):
+                logger.warning("点掉红叉后画面仍是%s，发告警邮件",
+                               "未知画面" if state is None else state.name)
+                self._dump_unknown(frame, "点掉弹窗红叉后画面仍无法识别。")
+            else:
                 logger.info("点掉红叉后画面识别为 %s", state.name)
             return True
         return False
@@ -110,7 +124,7 @@ class FallbackHandler(StateHandler):
         since = flags.get("league_army_since")
         return since is not None and now - since < self.LEAGUE_LOAD_GRACE
 
-    def _dump_unknown(self, frame: np.ndarray) -> None:
+    def _dump_unknown(self, frame: np.ndarray, reason: str) -> None:
         """把认不出来的画面存到 logs/，并邮件告警，方便事后查是什么页面。"""
         path = Path("logs") / f"unknown_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
         try:
@@ -124,8 +138,7 @@ class FallbackHandler(StateHandler):
             account = getattr(self.ctx, "account_name", None) or "?"
             notifier.send(
                 "出现未识别画面",
-                f"账号 {account} 连续未识别出游戏画面，已重启游戏。\n"
-                f"截图：{path}",
+                f"账号 {account} {reason}\n截图：{path}",
                 attachments=[path] if path else None,
             )
 
