@@ -23,16 +23,22 @@ class FallbackHandler(StateHandler):
 
     # 依次尝试：奖励/提示弹窗的“继续”（含升大本确认后那张“在您升级之前……”提示）
     DISMISS_TEMPLATES = ("popup_continue_btn", "upgrade_before_continue_btn")
+    # 各种大弹窗（联赛提升、部落都城战报…）右上角都是同一个红色叉号：
+    # 认不出画面时先找它点掉，比给每种弹窗单独做模板划算
+    CLOSE_BTN = "popup_close_red"
+    CLOSE_INTERVAL = 1.5   # 同一个叉号点过之后至少等这么久再点下一次
 
     def __init__(self, ctx) -> None:
         super().__init__(ctx)
         self._attempts = 0
         self._unknown_since: float | None = None
         self._restart_until = 0.0
+        self._close_at = 0.0
 
     def reset(self) -> None:
         self._attempts = 0
         self._unknown_since = None
+        self._close_at = 0.0
 
     def on_enter(self, frame: np.ndarray) -> GameState | None:
         now = time.time()
@@ -50,6 +56,9 @@ class FallbackHandler(StateHandler):
                 self.ctx.actions.tap(*m.center)
                 self._unknown_since = None
                 return None
+        if self._tap_close(frame, now):
+            self._unknown_since = None
+            return None
         # 加载/动画中会连续出现 UNKNOWN；超过阈值说明游戏可能崩了/被切后台，重启它。
         # 但战斗已经落兵时不能重启——那会把整场战斗直接废掉，而一场最多 3 分钟，
         # 老老实实等它打完更划算
@@ -66,6 +75,32 @@ class FallbackHandler(StateHandler):
             self._unknown_since = None
             self._restart_until = now + self.RESTART_WAIT
         return None
+
+    def _tap_close(self, frame: np.ndarray, now: float) -> bool:
+        """认不出画面时找弹窗右上角的红色叉号，点掉后回头再识别一次。
+
+        这类弹窗内容五花八门（联赛等级提升、部落都城战报等），但关闭按钮
+        都是同一个红色叉号。先搜画面上部（弹窗都在上方），再搜整屏兜底。
+        """
+        if now - self._close_at < self.CLOSE_INTERVAL:
+            return False
+        h, w = frame.shape[:2]
+        for roi in ((0, 0, w, int(h * 0.2)), None):
+            m = self.ctx.matcher.match(frame, self.CLOSE_BTN, roi=roi,
+                                       threshold=0.85)
+            if not m:
+                continue
+            logger.info("未识别画面上找到红色关闭按钮 %s（%.2f），点击关闭",
+                        m.center, m.score)
+            self.ctx.actions.tap(*m.center)
+            self._close_at = now
+            time.sleep(0.6)
+            latest = self.ctx.frames.get_latest()
+            if latest is not None:
+                state = self.ctx.classifier.classify(latest).state
+                logger.info("点掉红叉后画面识别为 %s", state.name)
+            return True
+        return False
 
     def _league_loading(self, now: float) -> bool:
         """联赛刚点完“进攻”，正处在加载进战场的窗口里。"""

@@ -136,6 +136,10 @@ class Deployer(Feature):
             logger.warning("沿边下兵：%s 两条边只找到 %d 个点，退回全部边界点",
                            "+".join(edges), len(edge_points))
             edge_points = points
+        if not edge_points:
+            # 补边过程中红区消失/拖出画面，边界点归零：这里不能继续往下走，
+            # 否则英雄那一步会取 edge_points[0] 直接 IndexError
+            return self._give_up(frame, "补边后没有可用的下兵点位")
 
         # 补边会拖动地图，基地质心要在拖动之后再算
         base_center = self.ctx.edge_detector.red_centroid(frame, cfg.map_bottom)
