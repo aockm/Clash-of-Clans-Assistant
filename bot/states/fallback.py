@@ -23,24 +23,19 @@ class FallbackHandler(StateHandler):
 
     # 依次尝试：奖励/提示弹窗的“继续”（含升大本确认后那张“在您升级之前……”提示）
     DISMISS_TEMPLATES = ("popup_continue_btn", "upgrade_before_continue_btn")
-    # 各种大弹窗（联赛提升、部落都城战报…）右上角都是同一个红色叉号：
-    # 认不出画面时先找它点掉，比给每种弹窗单独做模板划算
+    # 各种大弹窗（联赛提升、部落都城战报…）右上角都是同一个红色叉号
     CLOSE_BTN = "popup_close_red"
-    CLOSE_INTERVAL = 1.5   # 同一个叉号点过之后至少等这么久再点下一次
+    CLOSE_WAIT = 10.0      # 点掉红叉后等多久再判断画面是否恢复
 
     def __init__(self, ctx) -> None:
         super().__init__(ctx)
         self._attempts = 0
         self._unknown_since: float | None = None
         self._restart_until = 0.0
-        self._close_at = 0.0
-        self._close_tried = False
 
     def reset(self) -> None:
         self._attempts = 0
         self._unknown_since = None
-        self._close_at = 0.0
-        self._close_tried = False
 
     def on_enter(self, frame: np.ndarray) -> GameState | None:
         now = time.time()
@@ -58,10 +53,6 @@ class FallbackHandler(StateHandler):
                 self.ctx.actions.tap(*m.center)
                 self._unknown_since = None
                 return None
-        # 先找弹窗右上角的红色叉号点掉；点完还认不出画面前，不急着发邮件
-        if not self._close_tried and self._tap_close(frame, now):
-            self._unknown_since = None
-            return None
         # 加载/动画中会连续出现 UNKNOWN；超过阈值说明游戏可能崩了/被切后台，重启它。
         # 但战斗已经落兵时不能重启——那会把整场战斗直接废掉，而一场最多 3 分钟，
         # 老老实实等它打完更划算
@@ -69,52 +60,48 @@ class FallbackHandler(StateHandler):
         limit = self.BATTLE_RESTART_AFTER if in_battle else self.RESTART_AFTER
         if self._unknown_since is None:
             self._unknown_since = now
-            return None
-        if now - self._unknown_since < limit:
-            return None
-
-        # 没有红叉可点（或点了也没用）且一直认不出画面：这时候才发告警邮件并重启
-        self._dump_unknown(
-            frame, f"连续 {now - self._unknown_since:.0f} 秒未识别出游戏画面，已重启游戏。")
-        logger.warning("连续 %.0f 秒未识别出游戏画面（%s），重启游戏",
-                       now - self._unknown_since,
-                       "战斗中，等战斗结束超时" if in_battle else "非战斗")
-        self._restart_game()
-        self._unknown_since = None
-        self._close_tried = False
-        self._restart_until = now + self.RESTART_WAIT
+        elif now - self._unknown_since >= limit:
+            # 告警重启之前最后试一次点红叉：点掉了且画面恢复就不告警
+            recovered, after = self._try_close(frame)
+            if recovered:
+                self._unknown_since = None
+                return None
+            self._dump_unknown(frame, after)
+            logger.warning("连续 %.0f 秒未识别出游戏画面（%s），重启游戏",
+                           now - self._unknown_since,
+                           "战斗中，等战斗结束超时" if in_battle else "非战斗")
+            self._restart_game()
+            self._unknown_since = None
+            self._restart_until = now + self.RESTART_WAIT
         return None
 
-    def _tap_close(self, frame: np.ndarray, now: float) -> bool:
-        """先找弹窗右上角的红色叉号点掉，点完还是认不出画面才发告警邮件。
+    def _try_close(self, frame: np.ndarray
+                   ) -> tuple[bool, np.ndarray | None]:
+        """告警前先试试点掉弹窗右上角的红色叉号，等 10 秒看画面能不能认出来。
 
-        这类弹窗内容五花八门（联赛等级提升、部落都城战报等），但关闭按钮
-        都是同一个红色叉号。先搜画面上部（弹窗都在上方），再搜整屏兜底。
+        这类弹窗内容五花八门（联赛等级提升、部落都城战报…），但关闭按钮
+        都是同一个红色叉号。返回 (是否恢复, 等待后的新帧)：
+        恢复时新帧为 None；没找到红叉时两张都空；点掉 10 秒后仍认不出来时
+        把等待后的帧带回去，告警邮件里能和点击前的图一起发。
         """
-        if now - self._close_at < self.CLOSE_INTERVAL:
-            return False
         h, w = frame.shape[:2]
-        for roi in ((0, 0, w, int(h * 0.2)), None):
-            m = self.ctx.matcher.match(frame, self.CLOSE_BTN, roi=roi,
-                                       threshold=0.85)
-            if not m:
-                continue
-            logger.info("未识别画面上找到红色关闭按钮 %s（%.2f），点击关闭",
-                        m.center, m.score)
-            self.ctx.actions.tap(*m.center)
-            self._close_at = now
-            self._close_tried = True
-            time.sleep(0.6)
-            latest = self.ctx.frames.get_latest()
-            state = None if latest is None else self.ctx.classifier.classify(latest).state
-            if state is None or state in (GameState.UNKNOWN, GameState.POPUP):
-                logger.warning("点掉红叉后画面仍是%s，发告警邮件",
-                               "未知画面" if state is None else state.name)
-                self._dump_unknown(frame, "点掉弹窗红叉后画面仍无法识别。")
-            else:
-                logger.info("点掉红叉后画面识别为 %s", state.name)
-            return True
-        return False
+        m = (self.ctx.matcher.match(frame, self.CLOSE_BTN,
+                                    roi=(0, 0, w, int(h * 0.2)), threshold=0.85)
+             or self.ctx.matcher.match(frame, self.CLOSE_BTN, threshold=0.85))
+        if not m:
+            return False, None
+        logger.warning("未识别画面上找到红色关闭按钮 %s（%.2f），点击后等 %.0f 秒再判断",
+                       m.center, m.score, self.CLOSE_WAIT)
+        self.ctx.actions.tap(*m.center)
+        time.sleep(self.CLOSE_WAIT)
+        latest = self.ctx.frames.get_latest()
+        if latest is None:
+            return False, None
+        state = self.ctx.classifier.classify(latest).state
+        logger.info("点掉红叉 %.0f 秒后画面识别为 %s", self.CLOSE_WAIT, state.name)
+        if state in (GameState.UNKNOWN, GameState.POPUP):
+            return False, latest
+        return True, None
 
     def _league_loading(self, now: float) -> bool:
         """联赛刚点完“进攻”，正处在加载进战场的窗口里。"""
@@ -124,23 +111,37 @@ class FallbackHandler(StateHandler):
         since = flags.get("league_army_since")
         return since is not None and now - since < self.LEAGUE_LOAD_GRACE
 
-    def _dump_unknown(self, frame: np.ndarray, reason: str) -> None:
-        """把认不出来的画面存到 logs/，并邮件告警，方便事后查是什么页面。"""
-        path = Path("logs") / f"unknown_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
-        try:
-            cv2.imwrite(str(path), frame)
-            logger.warning("未识别画面已保存：%s", path)
-        except Exception:
-            logger.exception("保存未识别画面失败")
-            path = None
+    def _dump_unknown(self, frame: np.ndarray,
+                      after: np.ndarray | None = None) -> None:
+        """把认不出来的画面存到 logs/，并邮件告警，方便事后查是什么页面。
+
+        点过红叉的情况会存两张：点击前的弹窗画面和等待 10 秒后仍认不出的
+        画面，两张都作为附件发出去。
+        """
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        paths: list[Path] = []
+        for tag, img in (("", frame), ("_after", after)):
+            if img is None:
+                continue
+            path = Path("logs") / f"unknown_{stamp}{tag}.jpg"
+            try:
+                cv2.imwrite(str(path), img)
+                logger.warning("未识别画面已保存：%s", path)
+                paths.append(path)
+            except Exception:
+                logger.exception("保存未识别画面失败")
         notifier = getattr(self.ctx, "notifier", None)
-        if notifier is not None:
-            account = getattr(self.ctx, "account_name", None) or "?"
-            notifier.send(
-                "出现未识别画面",
-                f"账号 {account} {reason}\n截图：{path}",
-                attachments=[path] if path else None,
-            )
+        if notifier is None:
+            return
+        account = getattr(self.ctx, "account_name", None) or "?"
+        shots = "、".join(str(p) for p in paths) if paths else "（无）"
+        notifier.send(
+            "出现未识别画面",
+            f"账号 {account} 连续未识别出游戏画面，已重启游戏。\n"
+            f"截图：{shots}" + ("\n（两张为点击红叉前 / 点击后 10 秒）"
+                               if len(paths) > 1 else ""),
+            attachments=paths or None,
+        )
 
     def _restart_game(self) -> None:
         pkg = self.ctx.config.device.game_package
