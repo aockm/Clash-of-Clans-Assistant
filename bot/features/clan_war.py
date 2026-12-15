@@ -43,6 +43,8 @@ class ClanWar(Feature):
     INFO_BTN_FALLBACK = "league_info_btn"    # 新截图还没裁时先用联赛那张
     PANEL_TAB = "league_panel_tab"           # 面板顶部页签（判“对战信息面板”是否打开）
     VIEW_ON_MAP_BTN = "league_view_on_map_btn"   # 点敌方行后弹窗里的“在地图上查看”
+    REATTACK_DIALOG = "clan_war_reattack_dialog"  # 点已被打过的基地时的“确认进攻”弹窗
+    CONFIRM_OK_BTN = "popup_confirm_btn"          # 该弹窗里的绿色“确定”
     TARGET_ATTACK_BTN = "clan_war_attack_btn"    # 敌方基地信息卡里的“进攻”
     ARMY_ATTACK_BTN = "army_setup_attack_btn"    # 配兵页“进攻”
     CONFIRM_ATTACK_BTN = "clan_war_confirm_btn"  # 确认进攻弹窗里的“进攻”
@@ -54,10 +56,10 @@ class ClanWar(Feature):
     OUR_TAB_POS = (704, 42)        # “我方战队”页签
     ENEMY_TAB_POS = (801, 42)      # “敌方战队”页签
     ROW_X0, ROW_X1 = 255, 295      # 行号数字列的 x 范围
-    ROW_Y0, ROW_Y1 = 450, 570      # 成员列表行 y 范围
-    ENEMY_LIST_Y0 = 450            # 敌方页签成员列表起始 y
+    ROW_Y0, ROW_Y1 = 200, 570      # 成员列表行 y 范围（面板整体会向上滚动，列表能顶到 y≈200）
+    ENEMY_LIST_Y0 = 200            # 敌方页签成员列表起始 y（同为滚动后的上边界）
     ROW_TAP_X = 640                # 点某一行的 x（点在行主体上，避开行号列）
-    LIST_SWIPE = (640, 560, 640, 470)  # 列表向下滚动（手指上滑，露出更靠下的成员）
+    LIST_SWIPE = (640, 530, 640, 455)  # 列表向下滚动（手指上滑，露出更靠下的成员）
     GREEN_ROW_MIN_H = 15           # 贴到面板底边时绿行只露出一半，放宽高度下限
 
     # 地图状态：三种都当“在战争地图上”，不同版本认出来的状态名不一样
@@ -66,6 +68,7 @@ class ClanWar(Feature):
 
     SWIPE_DURATION = 0.5
     PICK_COOLDOWN = 1.5        # 两次点“对战信息”/敌方基地的最小间隔（等面板/信息卡弹出）
+    PANEL_TAP_COOLDOWN = 3.0   # 点“对战信息”后等面板加载的时间，期间别再点（会把它点关掉）
     LIST_SCROLL_MAX = 12       # 成员列表滚动次数上限（找不到就收工）
     ARMY_TAP_COOLDOWN = 15.0   # 配兵页点“进攻”后等服务器进战斗的时间，期间不重复点
     ARMY_SETTLE = 1.5          # 配兵页刚弹出时点“进攻”会被游戏吞掉，等页面稳定再点
@@ -91,6 +94,11 @@ class ClanWar(Feature):
             return False
         if self._is_prep_day(frame):
             return self._skip_round(frame, state)
+
+        # 点的基地已经被部落打过（拿到过 1 星）：游戏会弹“确认进攻”，点“确定”继续打。
+        # 配兵页那个确认进攻弹窗交给下面的 CLAN_WAR_CONFIRM 分支，这里别抢
+        if state != GameState.CLAN_WAR_CONFIRM and self._confirm_reattack(frame):
+            return True
 
         if state == GameState.CLAN_WAR_RESULT:
             # 结算页只有“战争地图”按钮，点回去继续后面的收尾流程
@@ -158,6 +166,28 @@ class ClanWar(Feature):
             return self._tap_back(frame)
         return False
 
+    # ---- 已被打过的基地：确认进攻弹窗 ----
+
+    def _confirm_reattack(self, frame: np.ndarray) -> bool:
+        """“确认进攻：您的部落已经从该战争基地赢得 1 星”弹窗：点“确定”接着打。
+
+        别人的战争基地可能已经被部落打掉 1~2 星，这时点“进攻”游戏会先弹确认框；
+        不点掉会一直卡在地图上（分类器仍判 CLAN_WAR_LEAGUE，只会去点对战信息）。
+        """
+        if not self.ctx.matcher.match(frame, self.REATTACK_DIALOG, threshold=0.85):
+            return False
+        flags = self.ctx.flags
+        now = time.time()
+        if now - flags.get("clan_war_reattack_at", 0.0) < 2.0:
+            return True
+        btn = self.ctx.matcher.match(frame, self.CONFIRM_OK_BTN, threshold=0.90)
+        if btn is None:
+            return True
+        flags["clan_war_reattack_at"] = now
+        logger.info("部落战：该基地已被打过，弹窗点“确定”继续进攻")
+        self.ctx.actions.tap(*btn.center)
+        return True
+
     # ---- 主村庄：进战争地图 ----
 
     def _enter_war(self, frame: np.ndarray) -> bool:
@@ -194,11 +224,11 @@ class ClanWar(Feature):
         """战争地图 → 点右下角“对战信息”打开面板。"""
         flags = self.ctx.flags
         now = time.time()
-        if now - flags.get("clan_war_pick_at", 0.0) < self.PICK_COOLDOWN:
+        if now - flags.get("clan_war_panel_at", 0.0) < self.PANEL_TAP_COOLDOWN:
             return True
         info = self.ctx.matcher.match(frame, self._info_btn(), threshold=0.85)
         if info:
-            flags["clan_war_pick_at"] = now
+            flags["clan_war_panel_at"] = now
             flags.pop("clan_war_phase", None)
             flags["clan_war_scrolls"] = 0
             flags.pop("clan_war_own_read_fails", None)
@@ -533,6 +563,7 @@ class ClanWar(Feature):
 
         行号是白字黑描边（如“6.”），紧跟其右的蓝星 TH 徽章数字要避开，
         所以只框 x 在 ROW_X0..ROW_X1 这一窄列。
+        部落战面板里我方/敌方行号都是深色字，白字一个都框不到，这时退回暗色检测。
         """
         area = frame[self.ROW_Y0:self.ROW_Y1, self.ROW_X0:self.ROW_X1]
         if area.size == 0:
@@ -549,7 +580,7 @@ class ClanWar(Feature):
             cy = self.ROW_Y0 + y + h // 2
             rows.append((cy, (self.ROW_X0 + x, self.ROW_Y0 + y, w, h)))
         rows.sort(key=lambda r: r[0])
-        return rows
+        return rows or self._detect_enemy_row_numbers(frame)
 
     def _detect_enemy_row_numbers(self, frame: np.ndarray) -> list[tuple[int, tuple[int, int, int, int]]]:
         """检测敌方页签成员列表的深色字行号，返回 [(centerY, (x, y, w, h))]。

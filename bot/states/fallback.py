@@ -20,18 +20,26 @@ class FallbackHandler(StateHandler):
     BATTLE_RESTART_AFTER = 190.0  # 战斗中（已落兵）的容忍时长：一场最多 3 分钟
     RESTART_WAIT = 30.0    # 重启后等待游戏加载的时长，期间不再次重启
     LEAGUE_LOAD_GRACE = 600.0  # 联赛点完“进攻”到进战场的加载窗口，期间不重启游戏
+    BLACK_MEAN = 8.0       # 整帧平均亮度低于它基本就是熄屏/锁屏抓到的纯黑帧
+    WAKE_COOLDOWN = 5.0    # 唤醒设备的间隔，别每帧都发 adb 命令
 
     # 依次尝试：奖励/提示弹窗的“继续”（含升大本确认后那张“在您升级之前……”提示）
     DISMISS_TEMPLATES = ("popup_continue_btn", "upgrade_before_continue_btn")
     # 各种大弹窗（联赛提升、部落都城战报…）右上角都是同一个红色叉号
     CLOSE_BTN = "popup_close_red"
     CLOSE_WAIT = 10.0      # 点掉红叉后等多久再判断画面是否恢复
+    # 新加入的部落第一次打开聊天会弹“聊天准则”，只有“我了解”这个绿色按钮
+    CHAT_RULES_DIALOG = "chat_rules_dialog"
+    CHAT_RULES_OK = "chat_rules_ok_btn"
+    CHAT_RULES_COOLDOWN = 2.0
 
     def __init__(self, ctx) -> None:
         super().__init__(ctx)
         self._attempts = 0
         self._unknown_since: float | None = None
         self._restart_until = 0.0
+        self._wake_at = 0.0
+        self._chat_rules_at = 0.0
 
     def reset(self) -> None:
         self._attempts = 0
@@ -41,12 +49,16 @@ class FallbackHandler(StateHandler):
         now = time.time()
         if now < self._restart_until:
             return None
+        if self._dark_screen(frame, now):
+            return None
         if self._league_loading(now):
             # 联赛点完“进攻”正在加载进战场：这时重启游戏等于白扔一次进攻，
             # 老老实实等到战斗画面上来（或联赛自己的等待窗口超时）
             self._unknown_since = None
             return None
         self._attempts += 1
+        if self._accept_chat_rules(frame, now):
+            return None
         for name in self.DISMISS_TEMPLATES:
             m = self.ctx.matcher.match(frame, name, threshold=0.85)
             if m:
@@ -74,6 +86,42 @@ class FallbackHandler(StateHandler):
             self._unknown_since = None
             self._restart_until = now + self.RESTART_WAIT
         return None
+
+    def _dark_screen(self, frame: np.ndarray, now: float) -> bool:
+        """整帧全黑说明设备熄屏/锁屏了：先唤醒解锁。
+
+        这种时候所有模板都匹配不到，重启游戏也白搭（屏幕还是黑的），
+        所以不能按普通 UNKNOWN 处理，唤醒后把计时清零重新等画面。
+        """
+        if frame is None or float(frame.mean()) >= self.BLACK_MEAN:
+            return False
+        self._unknown_since = None
+        if now - self._wake_at >= self.WAKE_COOLDOWN:
+            self._wake_at = now
+            logger.warning("画面全黑（多半是熄屏/锁屏），唤醒设备继续识别")
+            try:
+                self.ctx.adb.wake()
+            except Exception:
+                logger.exception("唤醒设备失败")
+        return True
+
+    def _accept_chat_rules(self, frame: np.ndarray, now: float) -> bool:
+        """新加入部落第一次开聊天会弹“聊天准则”，点“我了解”接受即可。
+
+        这个弹窗盖住整个聊天面板，也没有红叉，认不出来会一直被当成 UNKNOWN。
+        """
+        if not self.ctx.matcher.match(frame, self.CHAT_RULES_DIALOG, threshold=0.85):
+            return False
+        if now - self._chat_rules_at < self.CHAT_RULES_COOLDOWN:
+            return True
+        btn = self.ctx.matcher.match(frame, self.CHAT_RULES_OK, threshold=0.85)
+        if btn is None:
+            return True
+        self._chat_rules_at = now
+        self._unknown_since = None
+        logger.info("点击聊天准则弹窗的“我了解”")
+        self.ctx.actions.tap(*btn.center)
+        return True
 
     def _try_close(self, frame: np.ndarray
                    ) -> tuple[bool, np.ndarray | None]:
