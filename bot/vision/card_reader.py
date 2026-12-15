@@ -11,7 +11,10 @@ OCCUPIED_RATIO = 0.10
 COUNT_STRIP_RATIO = 0.28      # 顶部白字“×N”所在的纵向比例
 COUNT_WHITE_THRESHOLD = 230   # 白字亮度阈值
 COUNT_RATIO = 0.04            # 顶部白字占比超过该值视为“有数量徽章”
-EMPTY_VALUE = 80              # 整卡平均亮度低于该值视为空槽（空槽~65，偏暗的英雄卡也有90+）
+EMPTY_VALUE = 95              # 整卡平均亮度低于该值视为空槽（空槽~50-85，英雄卡 105+）
+# 法术卡底色是深蓝紫的魔法卡面，蓝通道明显高于红通道；兵种卡是角色头像，
+# 红通道≥蓝通道（实测兵种 B-R 在 -51~+39，法术在 +90 上下）
+SPELL_BLUE_DIFF = 60
 
 
 def card_present(frame: np.ndarray, center: tuple[int, int],
@@ -61,10 +64,11 @@ def occupied_cards(frame: np.ndarray, deploy_cfg) -> list[tuple[int, int]]:
 
 def card_kind(frame: np.ndarray, center: tuple[int, int],
               size: tuple[int, int] = CARD_SIZE) -> str:
-    """分类单张卡牌：'count'(兵种/法术) / 'hero'(英雄) / 'empty'(空槽)。
+    """分类单张卡牌：'count'(兵种) / 'spell'(法术) / 'hero'(英雄) / 'empty'(空槽)。
 
-    兵种和法术卡顶部都有白色“×N”数量徽章；英雄卡只显示等级没有这行白字；
-    空槽是灰色虚线框，整体偏暗。'count' 具体是兵种还是法术由调用方按位置再分。
+    兵种和法术卡顶部都有白色“×N”数量徽章，只能靠卡面底色区分：
+    法术是深蓝紫魔法卡（蓝通道远高于红通道），兵种是角色头像（红≥蓝）。
+    英雄卡只显示等级、没有那行白字；空槽是灰色虚线框，整体明显偏暗。
     """
     w, h = size
     cx, cy = center
@@ -74,6 +78,9 @@ def card_kind(frame: np.ndarray, center: tuple[int, int],
     gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     if gray.mean() < EMPTY_VALUE:
         return "empty"
+    blue, _, red = (float(v) for v in roi.reshape(-1, 3).mean(axis=0))
+    if blue - red >= SPELL_BLUE_DIFF:
+        return "spell"
     top = gray[:int(gray.shape[0] * COUNT_STRIP_RATIO), :]
     if top.size and (top > COUNT_WHITE_THRESHOLD).mean() >= COUNT_RATIO:
         return "count"

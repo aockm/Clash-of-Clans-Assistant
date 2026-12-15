@@ -42,7 +42,7 @@ deploy:
   edge_max_swipes: 4          # 补边最多滑几次
 
 clan_war:
-  enabled: false                # 开启后主村庄优先走部落战流程（取代常规搜对手）
+  enabled: true                # 开启后主村庄优先走部落战流程（取代常规搜对手）
   attacks_per_session: 2        # 每个账号每轮最多打几场部落战
   scroll_max: 8                 # 找不到推荐目标时最多扫描步数（含回顶部）
   map_prep_scrolls: 2           # 扫描前先把地图拖回顶部的次数
@@ -80,6 +80,7 @@ upgrade:
   max_failures: 3             # 连续失败上限，达到后本会话不再升级
   nobuilder_cooldown: 600     # 工人全忙时暂停升级的时长（秒）
   storage_first: true         # 建筑升级优先储金罐/圣水瓶，其余建筑排后面
+  storage_scroll_times: 2     # 当前屏没认出仓库时最多下滑几次去找（失败会滑回原位）
   wall_dump_enabled: true     # 切号进入时资源已满且有闲余工人：把资源砸进城墙，直到升不动
   wall_dump_seconds: 240      # 城墙清资源流程最长跑多久（秒）
 

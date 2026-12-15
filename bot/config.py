@@ -80,6 +80,7 @@ class UpgradeConfig:
     max_failures: int = 3        # 连续失败次数上限，达到后本次会话不再升级
     nobuilder_cooldown: float = 600.0  # 工人全忙时暂停升级的时长（秒）
     storage_first: bool = True   # 建筑升级优先储金罐/圣水瓶（先把仓库容量顶上去）
+    storage_scroll_times: int = 2  # 当前屏没认出仓库时最多下滑几次去找
     wall_dump_enabled: bool = True  # 切号进来资源已满且有闲余工人：把资源砸进城墙
     wall_dump_seconds: float = 240.0  # 城墙清资源流程的最长运行时间（秒）
 

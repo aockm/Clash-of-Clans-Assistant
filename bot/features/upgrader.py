@@ -416,15 +416,34 @@ class Upgrader(Feature):
 
     def _scroll_to_storages(self, frame: np.ndarray
                             ) -> tuple[np.ndarray, list[int]]:
-        """当前屏没认出仓库：下滑一屏再认一次，认不到就返回空（照常按列表顺序升级）。"""
+        """当前屏没认出仓库：下滑若干屏逐次找；都没找到就滑回原位按原顺序升。"""
+        cfg = self.ctx.config.upgrade
         x, y_from, y_to = self.STORAGE_SCROLL
-        logger.info("仓库优先：当前屏没有储金罐/圣水瓶，下滑一屏再找")
-        self.ctx.actions.swipe(x, y_from, x, y_to, 0.6)
-        time.sleep(0.8)          # 等滚动惯性停下，行位置稳定后再识别
-        latest = self.ctx.frames.get_latest()
-        if latest is None:
-            return frame, []
-        return latest, self._locate_storages(latest)
+        times = max(1, cfg.storage_scroll_times)
+        logger.info("仓库优先：当前屏没有储金罐/圣水瓶，下滑最多 %d 屏再找", times)
+        latest = frame
+        for i in range(times):
+            self.ctx.actions.swipe(x, y_from, x, y_to, 0.6)
+            time.sleep(0.8)      # 等滚动惯性停下，行位置稳定后再识别
+            got = self.ctx.frames.get_latest()
+            if got is None:
+                return latest, []
+            latest = got
+            storage = self._locate_storages(latest)
+            if storage:
+                logger.info("仓库优先：下滑 %d 屏后认出储金罐/圣水瓶", i + 1)
+                return latest, storage
+        # 滑到底也没有仓库：反向上划同样次数滑回原来的位置，
+        # 否则后面按 y 点行会对不上（列表还停在下面几屏）
+        logger.info("仓库优先：下滑 %d 屏仍没找到，上划 %d 屏回原位按原顺序升级",
+                    times, times)
+        for _ in range(times):
+            self.ctx.actions.swipe(x, y_to, x, y_from, 0.6)
+            time.sleep(0.8)
+            got = self.ctx.frames.get_latest()
+            if got is not None:
+                latest = got
+        return latest, []
 
     def _storage_first(self, rows: list[tuple[int, str]],
                        flags: dict) -> list[tuple[int, str]]:

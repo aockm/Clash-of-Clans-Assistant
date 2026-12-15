@@ -747,10 +747,11 @@ class Orchestrator:
         if self.config.event_reward.enabled and self._claim_event_reward(frame):
             return
         if state.name in ("UNKNOWN", "POPUP"):
-            # 联赛“准备日/战争已结束”弹窗会被判成 UNKNOWN，先让联赛模块接一手
-            # （它会把本轮联赛跳过并关掉弹窗），再走通用弹窗兜底
+            # 联赛/部落战“准备日/战争已结束”弹窗会被判成 UNKNOWN，先让战争模块接一手
+            # （会把本轮跳过并关掉弹窗），再走通用弹窗兜底
             if self._league_not_started(frame):
-                self.league.run()
+                if not self.league.run():
+                    self.clan_war.run()
                 return
             # 升级面板/确认框切换期间会出现 UNKNOWN 帧，此时不要按弹窗兜底关闭
             if not self._upgrade_busy():

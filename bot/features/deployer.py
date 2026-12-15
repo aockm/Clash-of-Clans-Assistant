@@ -284,18 +284,18 @@ class Deployer(Feature):
                      ) -> tuple[list[int], list[int], list[int]]:
         """把识别结果拆成兵种 / 英雄 / 法术三类下标。
 
-        卡牌栏固定为：兵种 → 英雄 → 法术。法术在英雄右侧，兵种在英雄左侧；
-        无英雄（低本）时法术仍是最右端，用配置的法术起始槽兜底。
+        卡牌栏固定为：兵种 → 英雄 → 法术，法术卡靠深蓝紫卡面单独识别成
+        'spell'，不再按“英雄右边就算法术”去猜——英雄识别不到时那样会把
+        法术当兵种，丢到边界外白放。万一同类法术颜色没认出来，落在已认出
+        法术右边的“兵种”也归到法术里（法术永远是最右一组）。
         """
+        troops = [i for i, k in kinds.items() if k == "count"]
         heroes = [i for i, k in kinds.items() if k == "hero"]
-        count = [i for i, k in kinds.items() if k == "count"]
-        if heroes:
-            last_hero = max(heroes)
-            troops = [i for i in count if i < last_hero]
-            spells = [i for i in count if i > last_hero]
-        else:
-            troops = [i for i in count if i < cfg.spell_slot_start]
-            spells = [i for i in count if i >= cfg.spell_slot_start]
+        spells = [i for i, k in kinds.items() if k == "spell"]
+        if spells:
+            first_spell = min(spells)
+            spells = sorted(spells + [i for i in troops if i > first_spell])
+            troops = [i for i in troops if i < first_spell]
         return troops, heroes, spells
 
     def _finish_troops(self, frame: np.ndarray, cfg, troops: list[int],
