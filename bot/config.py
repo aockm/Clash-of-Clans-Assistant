@@ -118,6 +118,21 @@ class ClanWarLeagueConfig:
 
 
 @dataclass
+class WarStartConfig:
+    """开部落战：上一场结束、能开新战时，用有开战权限（首领/副首领）的账号发起。
+
+    能不能开看两个信号，任一命中就算能开：
+      1. 主村庄左下角战争按钮显示“已结束”；
+      2. 部落聊天里出现绿色“加入战争”。
+    开战动作是：点“已结束”→ 战争结算页“发起战争！”→ 确认弹窗“发起战争！”。
+    """
+
+    enabled: bool = False
+    accounts: list[str] = field(default_factory=list)  # 有开战权限的账号名，可多个，按顺序试
+    interval_minutes: int = 60      # 两次检查开战的最小间隔（分钟）
+
+
+@dataclass
 class BattleEndConfig:
     sample_interval: float = 3.0
     stable_samples: int = 3
@@ -205,6 +220,7 @@ class Config:
     deploy: DeployConfig = field(default_factory=DeployConfig)
     clan_war: ClanWarConfig = field(default_factory=ClanWarConfig)
     league: ClanWarLeagueConfig = field(default_factory=ClanWarLeagueConfig)
+    war_start: WarStartConfig = field(default_factory=WarStartConfig)
     battle_end: BattleEndConfig = field(default_factory=BattleEndConfig)
     upgrade: UpgradeConfig = field(default_factory=UpgradeConfig)
     accounts: AccountConfig = field(default_factory=AccountConfig)
@@ -256,6 +272,8 @@ def load_config(path: str | Path) -> Config:
         cfg.clan_war = ClanWarConfig(**c)
     if l := raw.get("league"):
         cfg.league = ClanWarLeagueConfig(**l)
+    if w := raw.get("war_start"):
+        cfg.war_start = WarStartConfig(**w)
     if b := raw.get("battle_end"):
         cfg.battle_end = BattleEndConfig(**b)
     if u := raw.get("upgrade"):

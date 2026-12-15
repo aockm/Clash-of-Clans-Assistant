@@ -42,6 +42,18 @@ SUGGESTED_NAMES = [
     "chat_rules_ok_btn",
     "ota_later_btn",
     "clan_war_back_btn",
+    # 开部落战：判断能不能开 + 发起战争
+    "war_ended_badge",
+    "join_war_btn",
+    "war_start_btn",
+    "war_start_confirm_btn",
+    "war_apply_btn",
+    "war_apply_confirm_tip",
+    "war_apply_thumb",
+    "war_apply_thumb_done",
+    "chat_close_btn",
+    "war_roster_panel",
+    "war_start_panel_btn",
     # 部落联赛（CWL）：战争地图之后复用部落战模板，只多入口和总览页两个
     "main_village_league_btn",
     "main_village_league_btn_top",

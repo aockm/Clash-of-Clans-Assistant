@@ -108,6 +108,25 @@ class Orchestrator:
     FRAME_MAX_AGE = 3.0           # 视频帧超过这么久没更新就当作流断了，改用 adb 截图
     EVENT_OCR_INTERVAL = 1.5      # 活动奖励弹窗的 OCR 兜底，至少隔这么久才跑一次
 
+    # ---- 开部落战 ----
+    WAR_ENDED_BADGE = "war_ended_badge"        # 主村庄左下角战争按钮上的“已结束”
+    JOIN_WAR_BTN = "join_war_btn"              # 部落聊天里的绿色“加入战争”
+    WAR_START_BTN = "war_start_btn"            # 战争结算页右下角“发起战争！”
+    WAR_START_CONFIRM_BTN = "war_start_confirm_btn"  # 确认弹窗里的“发起战争！”
+    WAR_APPLY_BTN = "war_apply_btn"            # 确认弹窗左边的“发送对战报名”
+    WAR_APPLY_CONFIRM_TIP = "war_apply_confirm_tip"  # “发送对战报名至部落聊天？”
+    WAR_APPLY_THUMB = "war_apply_thumb"        # 聊天报名消息上的绿色大拇指（未报名）
+    WAR_APPLY_THUMB_DONE = "war_apply_thumb_done"  # 已报名时的大拇指（弹起状态）
+    CHAT_CLOSE_BTN = "chat_close_btn"          # 地球上面的橙色“<”：关闭部落聊天
+    WAR_ROSTER_PANEL = "war_roster_panel"      # “选择参战人员”面板标题
+    WAR_START_PANEL_BTN = "war_start_panel_btn"  # 参战人员面板右下角“发起战争！”
+    WAR_ENDED_POPUP = "league_war_ended"       # 进战争页时弹的“战争已结束”
+    CONFIRM_OK_BTN = "popup_confirm_btn"       # 弹窗里的绿色“确定”
+    CLAN_ENTRY_BTN = "main_village_clan_btn"   # 主村庄左下角“部落”按钮
+    ON_VILLAGE_BTN = "main_village_attack_btn"  # 主村庄左下角“进攻”按钮（判是否在村庄）
+    WAR_START_WAIT = 120.0        # 单个账号开战流程最长跑多久（秒）
+    WAR_START_STEP_GAP = 2.0      # 开战流程里两次点击的最小间隔（等页面切换）
+
     def __init__(self, config: Config) -> None:
         level = logging.DEBUG if config.debug else config.log_level
         logging.basicConfig(level=level,
@@ -127,6 +146,7 @@ class Orchestrator:
         self._last_state_log_at = 0.0
         self._unknown_since: float | None = None
         self._unknown_warn_at = 0.0
+        self._war_check_at = 0.0
 
         frames = FrameBuffer(config.device.frame_buffer_size)
         adb = AdbManager(config.device.serial)
@@ -227,6 +247,7 @@ class Orchestrator:
             round_start = time.time()
             self.ctx.adb.wake()
             if self._ensure_game_running():
+                self._maybe_start_war()
                 last = self._run_accounts()
                 self._maintain_finished_accounts()
             else:
@@ -374,6 +395,282 @@ class Orchestrator:
         for name in names:
             self._process_account(name, self._session_attacks())
         return next((n for n in reversed(names) if n), None)
+
+    # ---- 开部落战：上一场结束后用有权限的账号发起新一场 ----
+
+    def _maybe_start_war(self) -> None:
+        """本轮开始时看一眼上一场部落战是否已结束，能开就切到有权限的账号开战。
+
+        两个信号任一命中就算“能开战”：
+          1. 主村庄左下角战争按钮显示“已结束”；
+          2. 部落聊天里出现绿色“加入战争”。
+        开战本身要首领/副首领权限，所以检测到能开就切到 war_start.accounts 里的账号。
+        """
+        cfg = self.config.war_start
+        if not cfg.enabled or not cfg.accounts:
+            return
+        now = time.time()
+        if now - self._war_check_at < cfg.interval_minutes * 60:
+            return
+        frame = self._grab_frame()
+        if frame is None:
+            return
+        if self.ctx.matcher.match(frame, self.WAR_ENDED_BADGE, threshold=0.85):
+            self._war_check_at = now
+            logger.info("开部落战：主村庄战争按钮显示“已结束”，可以开新一场")
+        elif self._on_village(frame) and self._chat_has_join_war():
+            self._war_check_at = now
+            logger.info("开部落战：部落聊天里出现“加入战争”，可以开新一场")
+        else:
+            # 不在主村庄时不做判断（也不记时间），下一轮再看
+            return
+        for name in cfg.accounts:
+            if self._start_war_with(name):
+                return
+        logger.warning("开部落战：%s 都没能发起战争，下一轮再试",
+                       "、".join(cfg.accounts))
+
+    def _chat_has_join_war(self) -> bool:
+        """点开左下角部落面板看聊天里有没有“加入战争”，看完把面板关掉。
+
+        面板打开后左半边是深色半透明底，主村庄那边是彩色草地/海水，用它判断
+        面板到底开没开：没开就不按返回键，否则主村庄会弹“确定退出游戏”。
+        """
+        frame = self._grab_frame()
+        if frame is None:
+            return False
+        entry = self.ctx.matcher.match(frame, self.CLAN_ENTRY_BTN, threshold=0.75)
+        if not entry:
+            return False
+        logger.info("开部落战：点开部落面板看聊天里的“加入战争”")
+        self.ctx.actions.tap(*entry.center)
+        found = False
+        opened = False
+        for _ in range(12):
+            time.sleep(0.8)
+            frame = self._grab_frame()
+            if frame is None:
+                continue
+            if self.ctx.matcher.match(frame, self.JOIN_WAR_BTN, threshold=0.85):
+                found = True
+                break
+            if self._chat_panel_open(frame):
+                opened = True
+        if not (opened or found):
+            logger.debug("开部落战：部落面板没打开，跳过聊天判断")
+            return False
+        self.ctx.adb.key_back()
+        time.sleep(1.5)
+        return found
+
+    @staticmethod
+    def _chat_panel_open(frame: np.ndarray) -> bool:
+        """部落面板是否已打开：左半边是深色半透明底（村庄那边是彩色草地/海水）。"""
+        patch = frame[40:520, 10:320]
+        if patch.size == 0:
+            return False
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        return hsv[:, :, 2].mean() < 110 and hsv[:, :, 1].mean() < 60
+
+    def _start_war_with(self, name: str) -> bool:
+        """切到有开战权限的账号，走完整开战流程（发报名 → 聊天点赞 → 发起战争）。"""
+        logger.info("开部落战：切换到有开战权限的账号 %s", name)
+        if self.switcher.switch_to(name) is None:
+            logger.warning("开部落战：切换到账号 %s 失败，换下一个账号", name)
+            return False
+        self.ctx.account_name = name
+        self.ctx.flags.clear()
+        if self._run_war_start(name):
+            return True
+        # 这个号没能开战（权限不够/页面不一样）：退回村庄，换下一个账号
+        self._back_to_village()
+        return False
+
+    def _run_war_start(self, name: str) -> bool:
+        """开战流程：已结束 → 发起战争 → 发送对战报名 → 聊天点赞 → 关聊天 → 发起战争 → 选人确认。
+
+        1. 主村庄点“已结束”战争按钮，进战争结算页；
+        2. 结算页点右下角“发起战争！”弹出“部落对战”确认框；
+        3. 点左边的“发送对战报名”，弹“发送对战报名至部落聊天？”，点“确定”；
+        4. 游戏自动打开部落聊天，点报名消息上的绿色大拇指（自己报名参战）；
+        5. 点地球上面的橙色“<”把聊天关掉；
+        6. 再点确认框右边的“发起战争！”，弹出“选择参战人员”；
+        7. 点面板右下角“发起战争！”正式开战。
+        """
+        flags = self.ctx.flags
+        deadline = time.time() + self.WAR_START_WAIT
+        last_tap = 0.0
+        while time.time() < deadline:
+            frame = self._grab_frame()
+            if frame is None:
+                time.sleep(1.0)
+                continue
+            now = time.time()
+            if now - last_tap < self.WAR_START_STEP_GAP:
+                time.sleep(0.5)
+                continue
+            m = self.ctx.matcher
+
+            # 参战人员面板：点右下角“发起战争！”正式开战
+            if m.match(frame, self.WAR_ROSTER_PANEL, threshold=0.85):
+                btn = m.match(frame, self.WAR_START_PANEL_BTN, threshold=0.85)
+                if btn is None:
+                    time.sleep(1.0)
+                    continue
+                logger.info("开部落战：参战人员面板点“发起战争！”")
+                self.ctx.actions.tap(*btn.center)
+                last_tap = now
+                if self._wait_roster_closed():
+                    logger.info("开部落战：账号 %s 已发起战争，返回村庄", name)
+                    self._back_to_village()
+                    return True
+                logger.warning("开部落战：点了“发起战争！”但参战面板没关，可能没开成")
+                return False
+
+            # “发送对战报名至部落聊天？”：点绿色“确定”
+            if m.match(frame, self.WAR_APPLY_CONFIRM_TIP, threshold=0.85):
+                ok = m.match(frame, self.CONFIRM_OK_BTN, threshold=0.90)
+                if ok:
+                    logger.info("开部落战：确认“发送对战报名”")
+                    self.ctx.actions.tap(*ok.center)
+                    last_tap = now
+                    flags["war_start_applied_at"] = now
+                continue
+
+            # 部落聊天打开着：先看自己报名没有，报完就点橙色“<”关掉聊天
+            if m.match(frame, self.CHAT_CLOSE_BTN, threshold=0.85):
+                if m.match(frame, self.WAR_APPLY_THUMB_DONE, threshold=0.85):
+                    if not flags.get("war_start_voted"):
+                        logger.info("开部落战：已经报过名了，不再点大拇指")
+                        flags["war_start_voted"] = True
+                    close = m.match(frame, self.CHAT_CLOSE_BTN, threshold=0.85)
+                    logger.info("开部落战：关闭部落聊天")
+                    self.ctx.actions.tap(*close.center)
+                    last_tap = now
+                    flags["war_start_chat_closed"] = True
+                    continue
+                thumb = m.match(frame, self.WAR_APPLY_THUMB, threshold=0.85)
+                if thumb and now - flags.get("war_start_thumb_at", 0.0) > 5.0:
+                    # 大拇指是“报名/取消报名”的开关，点第二次会退出报名，
+                    # 所以画面还没刷新时（5 秒内）不再重复点
+                    logger.info("开部落战：点聊天里报名消息的绿色大拇指")
+                    self.ctx.actions.tap(*thumb.center)
+                    flags["war_start_thumb_at"] = now
+                    last_tap = now
+                    continue
+                # 聊天里还没有报名消息：等它刷出来，等太久就先关掉聊天
+                if now - flags.get("war_start_applied_at", now) > 8.0:
+                    close = m.match(frame, self.CHAT_CLOSE_BTN, threshold=0.85)
+                    logger.info("开部落战：聊天里没找到报名消息，先关掉聊天")
+                    self.ctx.actions.tap(*close.center)
+                    last_tap = now
+                    flags["war_start_chat_closed"] = True
+                time.sleep(1.0)
+                continue
+
+            # “部落对战”确认框：没发报名先发报名；报完名再点“发起战争！”
+            dialog = m.match(frame, self.WAR_START_CONFIRM_BTN, threshold=0.85)
+            if dialog:
+                if not flags.get("war_start_applied"):
+                    # 有戏时“发送对战报名”是亮橙色；已经发过会变灰（阈值降到 0.75 才认得出）
+                    apply_btn = m.match(frame, self.WAR_APPLY_BTN, threshold=0.85)
+                    if apply_btn:
+                        logger.info("开部落战：点“发送对战报名”")
+                        self.ctx.actions.tap(*apply_btn.center)
+                        last_tap = now
+                        flags["war_start_applied"] = True
+                        flags["war_start_applied_at"] = now
+                        continue
+                    if m.match(frame, self.WAR_APPLY_BTN, threshold=0.75):
+                        logger.info("开部落战：报名已经发过了，直接去聊天里报名")
+                        flags["war_start_applied"] = True
+                        flags["war_start_applied_at"] = now
+                        continue
+                    time.sleep(1.0)
+                    continue
+                if not flags.get("war_start_voted"):
+                    # 报名之后聊天没自动弹出来：等几秒，还没有就点“部落”按钮叫出来
+                    entry = m.match(frame, self.CLAN_ENTRY_BTN, threshold=0.75)
+                    waited = now - flags.get("war_start_applied_at", now)
+                    if (entry and waited > 5.0
+                            and now - flags.get("war_start_chat_try", 0.0) > 5.0):
+                        logger.info("开部落战：点“部落”按钮打开聊天去报名")
+                        flags["war_start_chat_try"] = now
+                        self.ctx.actions.tap(*entry.center)
+                        last_tap = now
+                    time.sleep(1.0)
+                    continue
+                logger.info("开部落战：点确认框右边“发起战争！”选择参战人员")
+                self.ctx.actions.tap(*dialog.center)
+                last_tap = now
+                continue
+
+            # 进战争页时可能先弹“战争已结束”，点绿色“确定”关掉再继续
+            if m.match(frame, self.WAR_ENDED_POPUP, threshold=0.85):
+                ok = m.match(frame, self.CONFIRM_OK_BTN, threshold=0.90)
+                if ok:
+                    logger.info("开部落战：关掉“战争已结束”弹窗")
+                    self.ctx.actions.tap(*ok.center)
+                    last_tap = now
+                time.sleep(1.0)
+                continue
+
+            # 战争结算页：点右下角“发起战争！”
+            btn = m.match(frame, self.WAR_START_BTN, threshold=0.85)
+            if btn:
+                logger.info("开部落战：战争结算页点“发起战争！”")
+                self.ctx.actions.tap(*btn.center)
+                last_tap = now
+                continue
+
+            # 主村庄：点“已结束”战争按钮进战争页
+            badge = m.match(frame, self.WAR_ENDED_BADGE, threshold=0.85)
+            if badge:
+                logger.info("开部落战：点击主村庄“已结束”战争按钮")
+                self.ctx.actions.tap(*badge.center)
+                last_tap = now
+                time.sleep(2.0)
+                continue
+            time.sleep(1.0)
+        logger.warning("开部落战：账号 %s 在 %.0f 秒内没能发起战争", name,
+                       self.WAR_START_WAIT)
+        return False
+
+    def _wait_roster_closed(self, timeout: float = 15.0) -> bool:
+        """等“选择参战人员”面板消失，确认战争真的开起来了。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            frame = self._grab_frame()
+            if frame is None:
+                time.sleep(1.0)
+                continue
+            if not self.ctx.matcher.match(frame, self.WAR_ROSTER_PANEL,
+                                          threshold=0.85):
+                return True
+            time.sleep(1.0)
+        return False
+
+    def _back_to_village(self, tries: int = 4) -> bool:
+        """按返回键退回主村庄，用“进攻”按钮判村庄。
+
+        分类器要连续帧确认，单帧常给 UNKNOWN；在这里按它判断会多按一次返回键，
+        主村庄就会弹出“确定退出游戏”。
+        """
+        for _ in range(tries):
+            frame = self._grab_frame()
+            if frame is None:
+                time.sleep(1.0)
+                continue
+            if self._on_village(frame):
+                return True
+            self.ctx.adb.key_back()
+            time.sleep(2.0)
+        return False
+
+    def _on_village(self, frame) -> bool:
+        """是否在主村庄：左下角“进攻”按钮（村庄里最稳的锚点）。"""
+        return bool(self.ctx.matcher.match(frame, self.ON_VILLAGE_BTN,
+                                           threshold=0.85))
 
     def _process_account(self, name: str | None, attacks: tuple[int, int],
                          upgrade_only: bool = False) -> None:

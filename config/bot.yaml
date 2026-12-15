@@ -62,6 +62,13 @@ league:                        # 部落联赛（CWL）：每月一次，联赛�
   map_swipe_bottom: 460         # 手指起点 y
   back_interval: 1.0
 
+war_start:                     # 开部落战：上一场结束后自动用有权限的账号发起新一场
+  enabled: true                 # 每轮开始时检查一次，能开战就切到下面的账号开战
+  accounts:                     # 有开战权限（首领/副首领）的账号名，可多个，按顺序尝试
+    - NingYaoSword
+    - MURPHY11111
+  interval_minutes: 60          # 两次检查开战的最小间隔（分钟）
+
 battle_end:
   sample_interval: 5          # 摧毁率/战利品采样间隔（秒）
   stable_samples: 3           # 连续多少次采样摧毁率不变视为稳定
