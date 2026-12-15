@@ -36,6 +36,7 @@ SUGGESTED_NAMES = [
     "clan_war_attack_btn",
     "clan_war_confirm_btn",
     "clan_war_result_map_btn",
+    "clan_war_info_btn",
     "ota_later_btn",
     "clan_war_back_btn",
     # 部落联赛（CWL）：战争地图之后复用部落战模板，只多入口和总览页两个

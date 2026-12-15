@@ -26,6 +26,8 @@ class StateClassifier:
         (GameState.CLAN_WAR_RESULT, "clan_war_result_map_btn"),
         # 部落联赛地图（敌我基地同图，无“去敌军”切换）：右下角“赛季信息”按钮做标识
         (GameState.CLAN_WAR_LEAGUE, "league_season_btn"),
+        # 部落战地图：同样是敌我同图的战争地图，标识换成右下角“对战信息”按钮
+        (GameState.CLAN_WAR_LEAGUE, "clan_war_info_btn"),
         (GameState.CLAN_WAR_TARGET, "clan_war_attack_btn"),
         (GameState.CLAN_WAR_ENEMY, "clan_war_go_self_btn"),
         (GameState.CLAN_WAR, "clan_war_go_enemy_btn"),
@@ -63,6 +65,7 @@ class StateClassifier:
         "clan_war_confirm_btn": 0.95,
         "clan_war_result_map_btn": 0.85,
         "league_season_btn": 0.85,
+        "clan_war_info_btn": 0.85,
         "clan_war_attack_btn": 0.90,
         "upgrade_dialog_close": 0.95,
         "battle_giveup_btn": 0.85,

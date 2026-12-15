@@ -21,6 +21,7 @@ class TemplateMatcher:
 
     def __init__(self, templates_dir: Path) -> None:
         self._templates: dict[str, np.ndarray] = {}
+        self._missing_warned: set[str] = set()
         self._load_all(templates_dir)
 
     def _load_all(self, root: Path) -> None:
@@ -30,12 +31,23 @@ class TemplateMatcher:
                 self._templates[p.stem] = img
         logger.info("Loaded %d templates", len(self._templates))
 
+    def has(self, name: str) -> bool:
+        """模板是否已裁好加载进来（用于“新模板没裁时退回旧模板”）。"""
+        return name in self._templates
+
+    def _warn_missing(self, name: str) -> None:
+        """模板缺失只在第一次报一次，避免逐帧刷屏（还没裁的新模板常见）。"""
+        if name in self._missing_warned:
+            return
+        self._missing_warned.add(name)
+        logger.warning("Template not found: %s", name)
+
     def match(self, frame: np.ndarray, name: str,
               roi: tuple[int, int, int, int] | None = None,
               threshold: float = 0.85) -> MatchResult | None:
         tpl = self._templates.get(name)
         if tpl is None:
-            logger.warning("Template not found: %s", name)
+            self._warn_missing(name)
             return None
         x0, y0 = 0, 0
         search = frame
@@ -61,7 +73,7 @@ class TemplateMatcher:
         """找出模板在画面中的所有命中位置（列表类 UI 用）。"""
         tpl = self._templates.get(name)
         if tpl is None:
-            logger.warning("Template not found: %s", name)
+            self._warn_missing(name)
             return []
         x0, y0 = 0, 0
         search = frame
