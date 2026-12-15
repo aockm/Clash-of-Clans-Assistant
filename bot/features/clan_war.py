@@ -123,6 +123,13 @@ class ClanWar(Feature):
             if flags.get("clan_war_done"):
                 # 本轮部落战已收工，别再点入口反复进图；下个账号切号时 flags 会清空
                 return False
+            # 只有被选进参战名单的成员才能攻击：战争按钮上没有红色数字，说明这个号
+            # 这场打不了（没参战 / 次数用完 / 战争还没进战斗日），别进图白折腾
+            if not self._can_attack(frame):
+                if not flags.get("clan_war_no_attack"):
+                    flags["clan_war_no_attack"] = True
+                    logger.info("部落战：战争按钮上没有红色数字，这个号这场不能攻击，跳过")
+                return False
             return self._enter_war(frame)
         if state in self.MAP_STATES:
             flags["clan_war_active"] = True
@@ -189,6 +196,30 @@ class ClanWar(Feature):
         return True
 
     # ---- 主村庄：进战争地图 ----
+
+    # 主村庄左下角战争按钮区域（视频坐标）与红点像素下限
+    WAR_BUTTON_AREA = (55, 330, 105, 100)
+    WAR_BADGE_RED_MIN = 200
+
+    @staticmethod
+    def _can_attack(frame: np.ndarray) -> bool:
+        """战争按钮上有没有红色数字：有 = 这个号这场还能攻击。
+
+        部落战只有参战名单里的成员能打，没被选上、或者次数用完，按钮上就没有
+        红点。红点里的数字会变（1、2…），模板匹配不稳，直接量这块区域里红色
+        像素的最大连通块：带红点时 300+ 像素，没有时只有按钮底色的零星几十像素。
+        """
+        x, y, w, h = ClanWar.WAR_BUTTON_AREA
+        patch = frame[y:y + h, x:x + w]
+        if patch.size == 0:
+            return False
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+        mask = cv2.bitwise_or(
+            cv2.inRange(hsv, np.array([0, 120, 120]), np.array([10, 255, 255])),
+            cv2.inRange(hsv, np.array([170, 120, 120]), np.array([180, 255, 255])))
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+        biggest = max((int(s[4]) for s in stats[1:]), default=0)
+        return biggest >= ClanWar.WAR_BADGE_RED_MIN
 
     def _enter_war(self, frame: np.ndarray) -> bool:
         """主村庄：弹窗里已有“去查看”就直接点，否则点左下角“部落”按钮把它叫出来。"""
