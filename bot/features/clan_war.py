@@ -123,12 +123,15 @@ class ClanWar(Feature):
             if flags.get("clan_war_done"):
                 # 本轮部落战已收工，别再点入口反复进图；下个账号切号时 flags 会清空
                 return False
-            # 只有被选进参战名单的成员才能攻击：战争按钮上没有红色数字，说明这个号
-            # 这场打不了（没参战 / 次数用完 / 战争还没进战斗日），别进图白折腾
-            if not self._can_attack(frame):
-                if not flags.get("clan_war_no_attack"):
-                    flags["clan_war_no_attack"] = True
+            # 只有被选进参战名单的成员才能攻击：村庄上（部落面板还没点开时）看一眼
+            # 战争按钮上的红色数字。点了“部落”按钮之后这个按钮就被面板盖住了，
+            # 所以每个账号只在第一次看到干净村庄时读一次，结果缓存起来后面不再读。
+            can = flags.get("clan_war_can_attack")
+            if can is None and not flags.get("clan_war_probed"):
+                can = flags["clan_war_can_attack"] = self._can_attack(frame)
+                if not can:
                     logger.info("部落战：战争按钮上没有红色数字，这个号这场不能攻击，跳过")
+            if can is False:
                 return False
             return self._enter_war(frame)
         if state in self.MAP_STATES:
