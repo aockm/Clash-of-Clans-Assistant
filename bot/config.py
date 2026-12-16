@@ -11,6 +11,7 @@ class DeviceConfig:
     scrcpy_bit_rate: int = 8_000_000
     frame_buffer_size: int = 10
     game_package: str = "com.supercell.clashofclans"  # 启动/重启游戏用的包名
+    restart_on_start: bool = False   # 程序启动时游戏已在前台，是否先强制重启一次
 
 
 @dataclass

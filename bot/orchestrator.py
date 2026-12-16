@@ -147,6 +147,7 @@ class Orchestrator:
         self._unknown_since: float | None = None
         self._unknown_warn_at = 0.0
         self._war_check_at = 0.0
+        self._startup_checked = False   # 启动时“游戏已在前台要不要重启”只判一次
 
         frames = FrameBuffer(config.device.frame_buffer_size)
         adb = AdbManager(config.device.serial)
@@ -317,8 +318,19 @@ class Orchestrator:
             logger.exception("退出游戏/锁屏失败")
 
     def _ensure_game_running(self, timeout: float = 60.0) -> bool:
-        """确保游戏在前台并已加载；未启动则拉起，加载失败则强杀重试。"""
+        """确保游戏在前台并已加载；未启动则拉起，加载失败则强杀重试。
+
+        程序启动时如果游戏已经在前台，按 device.restart_on_start 决定要不要先
+        强杀重进一次：上一轮可能停在战斗页/弹窗上，重启能回到干净的主村庄。
+        """
         pkg = self.config.device.game_package
+        if not self._startup_checked:
+            self._startup_checked = True
+            if (self.config.device.restart_on_start
+                    and self.ctx.adb.current_package() == pkg):
+                logger.info("启动时游戏已在前台，按配置强制重启一次")
+                self.ctx.adb.force_stop_app(pkg)
+                time.sleep(2.0)
         for attempt in range(3):
             self.ctx.adb.wake()
             current = self.ctx.adb.current_package()

@@ -167,11 +167,12 @@ class FallbackHandler(StateHandler):
         画面，两张都作为附件发出去。
         """
         stamp = time.strftime('%Y%m%d_%H%M%S')
+        day = time.strftime('%Y%m%d')
         paths: list[Path] = []
         for tag, img in (("", frame), ("_after", after)):
             if img is None:
                 continue
-            path = Path("logs") / f"unknown_{stamp}{tag}.jpg"
+            path = Path("logs/unknown_{day}") / f"unknown_{stamp}{tag}.jpg"
             try:
                 cv2.imwrite(str(path), img)
                 logger.warning("未识别画面已保存：%s", path)

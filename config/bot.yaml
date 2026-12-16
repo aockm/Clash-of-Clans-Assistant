@@ -3,6 +3,7 @@ mode: run                     # run | debug：debug 输出 DEBUG 日志，并把
 device:
   serial: null                # null 表示自动取第一台设备
   game_package: com.supercell.clashofclans  # 游戏包名：用于未启动时拉起/重启
+  restart_on_start: true     # 程序启动时游戏已在前台：true=先强杀重进一次，false=直接用当前的
   scrcpy_max_size: 1280       # 视频编码最大边长
   scrcpy_bit_rate: 8000000
   frame_buffer_size: 10
