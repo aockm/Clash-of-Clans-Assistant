@@ -133,7 +133,7 @@ class AccountStore:
         key = f"{self._prefix}:monitor:{day}:{slot}"
         try:
             self._redis.sadd(key, name)
-            self._redis.expire(key, 7 * 86400)   # 记录留一周，够了
+            self._redis.expire(key, 3 * 86400)   # 记录留3 day，够了
         except Exception:
             logger.exception("写入监控截图记录失败：%s", name)
 
