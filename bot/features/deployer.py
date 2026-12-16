@@ -32,6 +32,9 @@ class Deployer(Feature):
     ZOOM_TIMES = 2        # 双指捏合次数：一次未必到最小缩放，点到整村可见为止
     ZONE_WAIT = 25.0      # 红区一直不出现时的最长等待（秒），超过就按原流程硬下
     MAX_DEPLOY_ATTEMPTS = 3   # 红区始终找不到时最多试几次，超过就结束战斗
+    HERO_OUTSET = 26          # 英雄落点在边界点基础上再往外推的像素（避开红区/墙角）
+    HERO_SELECT_WAIT = 0.6    # 点英雄卡槽后等选中生效的间隔（秒）
+    HERO_DROP_GAP = 0.4       # 点落点后到下个动作的间隔（秒）
 
     def run(self) -> bool:
         frame = self.ctx.frames.get_latest()
@@ -161,10 +164,15 @@ class Deployer(Feature):
             self._tap_until_empty(center, edge_points, cfg.max_rounds)
 
         # 英雄：每张只部署一次（英雄不会“耗尽”，卡槽会一直保留）
-        for i in heroes:
-            center = slot_center(cfg, i)
-            self.ctx.actions.tap(*center)
-            self.ctx.actions.tap(*edge_points[0])
+        hero_points = self._hero_drop_points(edge_points, base_center)
+        hero_cards = [(i, slot_center(cfg, i)) for i in heroes]
+        for _, center in hero_cards:
+            self._deploy_hero(center, hero_points)
+        if hero_cards:
+            # 用最新的帧存图：下兵过程中地图可能被拖动过，旧帧的点位会对不上
+            latest = self.ctx.frames.get_latest()
+            self._dump_hero_points(latest if latest is not None else frame,
+                                   hero_cards, hero_points, base_center)
 
         # 下兵途中可能弹出活动奖励弹窗，点击会落在弹窗的奖励卡上，
         # 导致某张兵种卡停在下到一半的状态，这里核对后补下
@@ -297,6 +305,44 @@ class Deployer(Feature):
             spells = sorted(spells + [i for i in troops if i > first_spell])
             troops = [i for i in troops if i < first_spell]
         return troops, heroes, spells
+
+    def _hero_drop_points(self, edge_points: list[tuple[int, int]],
+                          base_center) -> list[tuple[int, int]]:
+        """英雄落点：取边中点（离基地质心最近的边界点），再沿远离中心方向外推。
+
+        英雄占位比兵种大，直接落在凸包顶点（菱形尖角）或贴边处很容易被游戏
+        判成“在红区内”而放不下去。边中点是菱形最平坦的一段，外推 HERO_OUTSET
+        像素后稳定落在红区外的可部署绿地上。返回主落点 + 备用落点（沿边平移），
+        主落点无效时换备用点再试。
+        """
+        if not edge_points:
+            return [(640, 180), (700, 180)]
+        if base_center:
+            cx, cy = base_center
+            px, py = min(edge_points,
+                         key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
+            dx, dy = px - cx, py - cy
+            d = math.hypot(dx, dy) or 1.0
+            main = (int(px + dx / d * self.HERO_OUTSET),
+                    int(py + dy / d * self.HERO_OUTSET))
+        else:
+            main = edge_points[len(edge_points) // 2]
+        alt = (min(main[0] + 30, 1260), main[1])
+        return [main, alt]
+
+    def _deploy_hero(self, card: tuple[int, int],
+                     points: list[tuple[int, int]]) -> None:
+        """部署单个英雄：每点一个落点前都重新点一下卡槽，确保选中生效。
+
+        英雄下兵失败通常是两个原因：落点落在红区内、或点卡槽后太快点落点
+        导致选中还没生效。点已选中的卡槽不会取消选中，所以反复点卡槽是安全
+        的；落点之间留出 HERO_SELECT_WAIT / HERO_DROP_GAP 等游戏响应。
+        """
+        for pt in points:
+            self.ctx.actions.tap(*card)
+            time.sleep(self.HERO_SELECT_WAIT)
+            self.ctx.actions.tap(*pt)
+            time.sleep(self.HERO_DROP_GAP)
 
     def _finish_troops(self, frame: np.ndarray, cfg, troops: list[int],
                        points: list[tuple[int, int]]) -> np.ndarray:
@@ -442,10 +488,49 @@ class Deployer(Feature):
                         int(cy + hh * r * math.sin(ang))))
         return pts
 
+    def _dump_hero_points(self, frame: np.ndarray,
+                          cards: list[tuple[int, tuple[int, int]]],
+                          points: list[tuple[int, int]], center=None) -> None:
+        """英雄落点图：把英雄卡的卡槽和所有候选落点画在一起存下来。
+
+        落点看着不对时直接看 screenshots/deploy/<日期>/ 里这张图：
+        洋红点（编号 0 主落点 / 1 备用落点）是英雄要下兵的位置，
+        青色方块是识别出来的英雄卡槽，红色十字是基地质心。
+        """
+        img = frame.copy()
+        if center:
+            cx, cy = int(center[0]), int(center[1])
+            cv2.drawMarker(img, (cx, cy), (0, 0, 255), cv2.MARKER_CROSS, 26, 2)
+            cv2.putText(img, "base", (cx + 12, cy + 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2, cv2.LINE_AA)
+        for n, (slot, (x, y)) in enumerate(cards):
+            cv2.rectangle(img, (int(x) - 34, int(y) - 44),
+                          (int(x) + 34, int(y) + 44), (255, 255, 0), 2)
+            cv2.putText(img, f"hero{slot}", (int(x) - 34, int(y) - 52),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2, cv2.LINE_AA)
+        for i, point in enumerate(points):
+            px, py = int(point[0]), int(point[1])
+            cv2.circle(img, (px, py), 14, (255, 0, 255), 2)
+            cv2.drawMarker(img, (px, py), (255, 0, 255), cv2.MARKER_CROSS, 22, 2)
+            cv2.putText(img, f"{i}({px},{py})", (px + 18, py + 6),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 2, cv2.LINE_AA)
+        account = getattr(self.ctx, "account_name", None) or "?"
+        cv2.putText(img, f"hero x{len(cards)} drops={points} {account}", (20, 36),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2, cv2.LINE_AA)
+        path = (Path("screenshots/deploy") / time.strftime("%Y%m%d")
+                / time.strftime(f"%Y%m%d_%H%M%S_{account}_heroes.jpg"))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(path), img)
+            logger.info("英雄落点图已保存：%s（%d 张英雄卡，落点 %s）",
+                        path, len(cards), points)
+        except Exception:
+            logger.exception("保存英雄落点图失败")
+
     def _dump_points(self, frame: np.ndarray, points: list[tuple[int, int]],
                      label: str, note: str = "", tag: str = "deploy",
                      center=None) -> None:
-        """把要点击的点位画在画面上并存到 screenshots/deploy/，用于核对落点。
+        """把要点击的点位画在画面上并存到 screenshots/deploy/<日期>/，用于核对落点。
 
         点位是视频坐标，和屏幕上看到的位置一一对应；带序号方便对数。
         基地中心用红色十字标出，方便判断点位是整体偏移还是局部错位。
@@ -463,7 +548,7 @@ class Deployer(Feature):
         account = getattr(self.ctx, "account_name", None) or "?"
         cv2.putText(img, f"{label} n={len(points)} {note} {account}", (20, 36),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
-        path = (Path("screenshots/deploy")
+        path = (Path("screenshots/deploy") / time.strftime("%Y%m%d")
                 / time.strftime(f"%Y%m%d_%H%M%S_{account}_{tag}.jpg"))
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -172,9 +172,14 @@ class FallbackHandler(StateHandler):
         for tag, img in (("", frame), ("_after", after)):
             if img is None:
                 continue
-            path = Path("logs/unknown_{day}") / f"unknown_{stamp}{tag}.jpg"
+            path = Path("logs") / f"unknown_{day}/unknown_{stamp}{tag}.jpg"
             try:
-                cv2.imwrite(str(path), img)
+                # cv2.imwrite 不会自己建目录，目录不存在时会静默返回 False，
+                # 所以先建好 unknown_<日期>/，再检查写入结果
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if not cv2.imwrite(str(path), img):
+                    logger.error("未识别画面写入失败：%s", path)
+                    continue
                 logger.warning("未识别画面已保存：%s", path)
                 paths.append(path)
             except Exception:
