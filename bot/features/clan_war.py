@@ -73,6 +73,9 @@ class ClanWar(Feature):
     ARMY_TAP_COOLDOWN = 15.0   # 配兵页点“进攻”后等服务器进战斗的时间，期间不重复点
     ARMY_SETTLE = 1.5          # 配兵页刚弹出时点“进攻”会被游戏吞掉，等页面稳定再点
     ARMY_MAX_TRIES = 4         # 配兵页最多点几次“进攻”，仍不进战斗就收工（服务器慢时要等近 1 分钟）
+    GRAY_MAX_TRIES = 4         # 连续几个目标进攻按钮都是灰色（已被打过）就放弃本轮
+    GRAY_COOLDOWN = 2.0        # 两次处理灰色目标的最小间隔（等画面回地图）
+    MAP_BLANK_POS = (640, 120)  # 战争地图上方空地：点一下取消选中的基地、关掉信息卡
 
     def run(self) -> bool:
         cfg = self.ctx.config.clan_war
@@ -286,10 +289,44 @@ class ClanWar(Feature):
             return False
         hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
         if hsv[:, :, 1].mean() < 40:
-            logger.info("部落战：进攻按钮为灰色，这个号的进攻次数已用完，退出部落战")
-            return self._finish_war(frame)
+            return self._skip_gray_target(frame)
         logger.info("部落战：点击信息卡片里的“进攻”")
         self.ctx.actions.tap(*m.center)
+        return True
+
+    def _skip_gray_target(self, frame: np.ndarray) -> bool:
+        """进攻按钮是灰色（这个基地已经被打过、或本号次数用完）：换下一个目标。
+
+        灰色说明这一号打不了，不是整个部落战结束：把这一号记进“已打过”的
+        黑名单，回面板重新挑一个——挑选顺序还是从自己序号往两边由近到远，
+        所以换到的目标仍是最接近自己序号的。连换 GRAY_MAX_TRIES 个都灰色，
+        才认为这个号的进攻次数确实用完了，退出部落战。
+        """
+        flags = self.ctx.flags
+        now = time.time()
+        if now - flags.get("clan_war_gray_at", 0.0) < self.GRAY_COOLDOWN:
+            return True
+        flags["clan_war_gray_at"] = now
+        slot = flags.get("clan_war_target_slot")
+        if slot is not None:
+            tried = flags.setdefault("clan_war_attacked_slots", [])
+            if slot not in tried:
+                tried.append(slot)
+            count = flags.get("clan_war_gray_tries", 0) + 1
+            flags["clan_war_gray_tries"] = count
+            flags.pop("clan_war_phase", None)
+            flags.pop("clan_war_target_slot", None)
+            flags["clan_war_scrolls"] = 0
+            if count > self.GRAY_MAX_TRIES:
+                logger.warning("部落战：连换 %d 个目标进攻按钮都是灰色，"
+                               "这个号多半已无进攻次数，退出部落战", count - 1)
+                return self._finish_war(frame)
+            logger.info("部落战：%s 号的进攻按钮是灰色（已被打过），"
+                        "换成下一个目标（第 %d 次）", slot, count)
+        # 关掉基地信息卡回面板重选目标：能点到“对战信息”就直接点，
+        # 信息卡把它盖住时先点地图空地取消选中（下一轮再点信息按钮）
+        info = self.ctx.matcher.match(frame, self._info_btn(), threshold=0.85)
+        self.ctx.actions.tap(*(info.center if info else self.MAP_BLANK_POS))
         return True
 
     # ---- 对战信息面板：我方找自己，敌方找对应序号 ----
@@ -771,6 +808,9 @@ class ClanWar(Feature):
                 if slot not in done:
                     done.append(slot)
             logger.info("部落战：确认进攻 %d 号，进入部署", slot if slot else 0)
+            # 选目标成功了，灰目标的连换计数清零，下一场重新给足机会
+            flags["clan_war_gray_tries"] = 0
+            flags.pop("clan_war_gray_at", None)
             self.ctx.actions.tap(*m.center)
             return True
         return False
@@ -783,6 +823,8 @@ class ClanWar(Feature):
         flags["clan_war_army_tries"] = 0
         flags.pop("clan_war_phase", None)
         flags.pop("clan_war_target_slot", None)
+        flags["clan_war_gray_tries"] = 0
+        flags.pop("clan_war_gray_at", None)
         flags["clan_war_scrolls"] = 0
         done = flags.get("clan_war_attacks", 0) + 1
         flags["clan_war_attacks"] = done

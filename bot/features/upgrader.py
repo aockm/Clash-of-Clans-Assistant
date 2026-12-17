@@ -180,6 +180,12 @@ class Upgrader(Feature):
         workers = workers or self._read_workers(frame)
         if workers:
             logger.info("账号 %s 空闲工人 %d/%d", name, workers[0], workers[1])
+            # 工人总数（y）按 7 天缓存：只在没有缓存或已过期时写入，别每次都刷
+            total = workers[1]
+            if total > 0 and self.ctx.store.workers_total(name) is None:
+                self.ctx.store.set_workers(name, total)
+                logger.info("账号 %s 工人总数 %d 已缓存（7 天重新识别一次）",
+                            name, total)
         else:
             logger.warning("账号 %s 工人数识别失败（主村庄 %s / 列表胶囊 %s）",
                            name, self.HOME_WORKER_ROI, self.WORKER_CHIP_ROI)

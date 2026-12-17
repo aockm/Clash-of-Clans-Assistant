@@ -103,6 +103,7 @@ class Orchestrator:
     UNKNOWN_WARN_INTERVAL = 10.0  # 画面持续无法识别时，每隔这么久打一条 warning
     IDLE_CHECK_INTERVAL = 900.0   # 等待下一轮期间，检查建筑完工的间隔（秒）
     LOOT_FULL_WAR_WAIT = 120.0    # 资源满了但还有联赛/部落战要打时，最多为它们等多久
+    IDLE_WORKER_SWEEP = 60.0      # 切号前发现有空闲工人时，检查升级的时长上限（秒）
     LOADING_BRIGHTNESS = 235.0    # 加载页接近纯白：灰度均值高于该值视为加载中
     LOADING_TIMEOUT = 600.0       # 加载卡住超过该时长（秒）就重启游戏（联赛点进攻到进战场要留足 10 分钟）
     FRAME_MAX_AGE = 3.0           # 视频帧超过这么久没更新就当作流断了，改用 adb 截图
@@ -690,6 +691,12 @@ class Orchestrator:
                     or self.ctx.flags.get("upgrade_nobusy_at")):
                 logger.info("账号 %s 资源已满且没有可升级的建筑，切换下一个账号",
                             name or "当前账号")
+        elif self._has_idle_worker(name):
+            # 切走前发现 Redis 里在建数少于工人数：只检查一次，限时，别为几个
+            # 空闲工人把整轮卡住
+            logger.info("账号 %s 有空闲工人，切换下一个账号前检查一次升级（最多 %.0f 秒）",
+                        name or "当前账号", self.IDLE_WORKER_SWEEP)
+            self._upgrade_sweep(self.IDLE_WORKER_SWEEP)
 
         if name and self.ctx.store is not None:
             self._record_account_state(name)
@@ -917,6 +924,28 @@ class Orchestrator:
             return n, n
         return self.config.safety.max_attacks_per_session
 
+    def _has_idle_worker(self, name: str | None) -> bool:
+        """Redis 里的在建建筑数量少于工人总数 → 说明有空闲工人。
+
+        只在要切到下一个账号前判一次（不给每个 tick 增加 OCR 开销）：
+        工人总数用 7 天缓存（AccountStore.workers_total），在建数量用
+        refresh_building_state 刚写回的列表，两者都是切号时的最新值。
+        """
+        store = self.ctx.store
+        name = name or self.ctx.account_name
+        if store is None or not name:
+            return False
+        total = store.workers_total(name)
+        if not total:
+            return False
+        rec = store.get(name)
+        building = len(rec.get("buildings") or []) if rec else 0
+        if building >= total:
+            return False
+        logger.info("账号 %s 在建 %d 个 < 工人 %d 个：有空闲工人，切走前检查一次升级",
+                    name, building, total)
+        return True
+
     def _record_account_state(self, name: str) -> None:
         """会话结束记录：资源是否已满、是否已无可升级建筑。"""
         frame = self._grab_frame()
@@ -974,11 +1003,13 @@ class Orchestrator:
         """关键流程标志的快照，日志里用来还原“为什么没下兵/没开打”。"""
         keys = ("attack_accepted", "deployed", "await_confirm", "needs_home",
                 "next_attempts", "battle_zoomed", "upgrade_done",
-                "upgrade_await_at", "upgrade_menu_at",
+                "upgrade_await_at", "upgrade_menu_at", "loot_full_stop",
                 "clan_war_active", "clan_war_done", "clan_war_attacks",
-                "league_active", "league_done")
-        return "{" + ", ".join(f"{k}={self.ctx.flags.get(k)}" for k in keys
-                               if self.ctx.flags.get(k)) + "}"
+                "clan_war_can_attack", "league_active", "league_done")
+        # 值为 False 也要打出来（clan_war_can_attack=False 才是“这场打不了”的关键线索）
+        shown = [(k, self.ctx.flags.get(k)) for k in keys]
+        return "{" + ", ".join(f"{k}={v}" for k, v in shown
+                               if v or v is False) + "}"
 
     def _tick(self) -> None:
         frame = self._grab_frame()
@@ -1280,9 +1311,12 @@ class Orchestrator:
         """本账号是否还有该打的联赛/部落战（这两种进攻不看资源，满了也要打）。"""
         flags = self.ctx.flags
         if self.config.clan_war.enabled and not flags.get("clan_war_done"):
-            used = flags.get("clan_war_attacks", 0)
-            if used < self.config.clan_war.attacks_per_session:
-                return True
+            # 部落战已经判定这个号这场打不了（战争按钮没红点：没参战/次数用完），
+            # 就别再为它占着 LOOT_FULL_WAR_WAIT 白等两分钟
+            if flags.get("clan_war_can_attack") is not False:
+                used = flags.get("clan_war_attacks", 0)
+                if used < self.config.clan_war.attacks_per_session:
+                    return True
         if self.config.league.enabled and not flags.get("league_done"):
             name = self.ctx.account_name
             if name and self.ctx.store is not None:

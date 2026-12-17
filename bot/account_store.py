@@ -12,6 +12,8 @@ class AccountStore:
     每个账号一个 Hash：<prefix>:account:<name>
       th          大本营等级
       buildings   在建建筑 JSON 列表，元素 {"finish_at": epoch 秒}
+      workers     建筑工人总数（界面上“x/y”的 y），7 天重新识别一次
+      workers_at  工人总数上次识别时间
       loot_full   上次离开时资源是否已满（"1"/"0"）
       no_upgrade  上次离开时是否已无可升级建筑（"1"/"0"）
       updated_at  状态更新时间
@@ -60,6 +62,8 @@ class AccountStore:
         return {
             "th": int(raw["th"]) if raw.get("th") else None,
             "buildings": json.loads(raw.get("buildings") or "[]"),
+            "workers": int(raw["workers"]) if raw.get("workers") else None,
+            "workers_at": float(raw.get("workers_at") or 0),
             "loot_full": raw.get("loot_full") == "1",
             "no_upgrade": raw.get("no_upgrade") == "1",
             "updated_at": float(raw.get("updated_at") or 0),
@@ -81,6 +85,23 @@ class AccountStore:
 
     def set_buildings(self, name: str, buildings: list[dict]) -> None:
         self._write(name, {"buildings": json.dumps(buildings, ensure_ascii=False)})
+
+    def set_workers(self, name: str, total: int) -> None:
+        """记下该账号的建筑工人总数（底部“建筑工人 x/y”的 y）。"""
+        self._write(name, {"workers": int(total), "workers_at": time.time()})
+
+    def workers_total(self, name: str, ttl_days: float = 7.0) -> int | None:
+        """工人总数缓存：超过 ttl_days 天（默认 7 天）返回 None，需要重新识别。
+
+        工人数只跟大本营等级走，短期内不会变，所以不必每次切号都读；
+        升级后新建工人建筑会让总数变多，7 天后重新识别一次就能跟上。
+        """
+        rec = self.get(name)
+        if rec is None or not rec.get("workers"):
+            return None
+        if time.time() - rec.get("workers_at", 0) > ttl_days * 86400:
+            return None
+        return rec["workers"]
 
     def set_idle(self, name: str, loot_full: bool, no_upgrade: bool) -> None:
         self._write(name, {"loot_full": int(loot_full),
