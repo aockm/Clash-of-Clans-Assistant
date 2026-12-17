@@ -41,6 +41,8 @@ class Upgrader(Feature):
     STORAGE_TOLERANCE = 20             # 名称行与货币图标行的 y 容差（视频像素）
     # 当前屏没认到仓库（多半排在列表靠下）就下滑一屏再看一次（视频坐标 x, 起点 y, 终点 y）
     STORAGE_SCROLL = (1094, 480, 170)
+    STORAGE_SETTLE = 1.2               # 滚动后等惯性停下再识别（秒），否则图标糊成一片
+    ROW_MISS_RETRY = 4                 # 列表连续几帧认不出行才认定没得升（防滚动中误判）
     ARMY_ICON_ROI = (1060, 40, 220, 500)  # 军队升级页的货币图标列更靠左
     CLOCK_ICON = "upgrade_clock_icon"  # 仅在“升级中”的行上出现（可升级行是普通时钟）
     CLOCK_ROI = (1180, 24, 100, 530)   # 秒表图标列
@@ -364,6 +366,19 @@ class Upgrader(Feature):
                 return self._close_menu(frame, now)
         else:
             candidates = self._storage_first(candidates, flags)
+            if not candidates:
+                # 仓库优先会上下滑两屏，刚滑完画面还在动，货币图标会匹配不到；
+                # 这时直接去军队升级就会白白错过空着的工人。连续几帧都认不出
+                # 行，才认定建筑这边确实没得升
+                misses = flags.get("upgrade_row_misses", 0) + 1
+                flags["upgrade_row_misses"] = misses
+                if misses < self.ROW_MISS_RETRY:
+                    logger.info("建筑列表这一帧没识别到可升级行，等画面稳定再看（%d/%d）",
+                                misses, self.ROW_MISS_RETRY)
+                    return True
+                logger.info("建筑列表连续 %d 帧没识别到可升级行，转去军队升级", misses)
+            else:
+                flags["upgrade_row_misses"] = 0
 
         for y, kind in candidates:
             tried = flags.setdefault("upgrade_tried", [])
@@ -430,7 +445,7 @@ class Upgrader(Feature):
         latest = frame
         for i in range(times):
             self.ctx.actions.swipe(x, y_from, x, y_to, 0.6)
-            time.sleep(0.8)      # 等滚动惯性停下，行位置稳定后再识别
+            time.sleep(self.STORAGE_SETTLE)   # 等滚动惯性停下，行位置稳定后再识别
             got = self.ctx.frames.get_latest()
             if got is None:
                 return latest, []
@@ -440,12 +455,14 @@ class Upgrader(Feature):
                 logger.info("仓库优先：下滑 %d 屏后认出储金罐/圣水瓶", i + 1)
                 return latest, storage
         # 滑到底也没有仓库：反向上划同样次数滑回原来的位置，
-        # 否则后面按 y 点行会对不上（列表还停在下面几屏）
+        # 否则后面按 y 点行会对不上（列表还停在下面几屏）。
+        # 多划一屏是为了确保真的回到列表顶部——惯性/回弹会让“上划 N 屏”
+        # 停在半路，那时货币图标常认不出来，建筑行就整屏被跳过
         logger.info("仓库优先：下滑 %d 屏仍没找到，上划 %d 屏回原位按原顺序升级",
-                    times, times)
-        for _ in range(times):
+                    times, times + 1)
+        for _ in range(times + 1):
             self.ctx.actions.swipe(x, y_to, x, y_from, 0.6)
-            time.sleep(0.8)
+            time.sleep(self.STORAGE_SETTLE)
             got = self.ctx.frames.get_latest()
             if got is not None:
                 latest = got
