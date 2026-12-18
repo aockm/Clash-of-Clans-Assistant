@@ -28,8 +28,13 @@ class Upgrader(Feature):
     BUSY_CLOSE = "builder_busy_close"
     CURRENCIES = (("currency_gold", "gold"),
                   ("currency_elixir", "elixir"),
+                  ("currency_dark", "dark"),     # 暗黑重油（英雄、暗黑建筑都用它）
                   ("currency_gem", "gem"))
     ICON_ROI = (1180, 60, 64, 490)     # 列表货币图标列（视频坐标 x, y, w, h）
+    # 货币图标模板是旧版列表裁的，新版卡片式列表里同一图标只有 0.70~0.82，
+    # 按 0.85 匹配会整列都认不出来（日志里“0 行已识别”就是这个原因）
+    ROW_MATCH_THRESHOLD = 0.70
+    ROW_MERGE_GAP = 14                 # 同一个图标的多次命中合并间距（视频像素）
     # 列表行里的建筑名：位置相对该行货币图标中心（x, dy, w, h，视频坐标）。
     # 名称是小字号中文，用多组参数 OCR 投票识别“储/圣水”，
     # 据此把储金罐、圣水瓶排到最前优先升
@@ -42,7 +47,7 @@ class Upgrader(Feature):
     # 当前屏没认到仓库（多半排在列表靠下）就下滑一屏再看一次（视频坐标 x, 起点 y, 终点 y）
     STORAGE_SCROLL = (1094, 480, 170)
     STORAGE_SETTLE = 1.2               # 滚动后等惯性停下再识别（秒），否则图标糊成一片
-    ROW_MISS_RETRY = 4                 # 列表连续几帧认不出行才认定没得升（防滚动中误判）
+    ROW_MISS_RETRY = 6                 # 列表连续几帧认不出行才认定没得升（防滚动中误判）
     ARMY_ICON_ROI = (1060, 40, 220, 500)  # 军队升级页的货币图标列更靠左
     CLOCK_ICON = "upgrade_clock_icon"  # 仅在“升级中”的行上出现（可升级行是普通时钟）
     CLOCK_ROI = (1180, 24, 100, 530)   # 秒表图标列
@@ -372,6 +377,8 @@ class Upgrader(Feature):
                 # 行，才认定建筑这边确实没得升
                 misses = flags.get("upgrade_row_misses", 0) + 1
                 flags["upgrade_row_misses"] = misses
+                if misses == 1:
+                    self._log_row_scores(frame)
                 if misses < self.ROW_MISS_RETRY:
                     logger.info("建筑列表这一帧没识别到可升级行，等画面稳定再看（%d/%d）",
                                 misses, self.ROW_MISS_RETRY)
@@ -403,6 +410,17 @@ class Upgrader(Feature):
 
         flags["upgrade_exhausted"] = True
         return self._close_menu(frame, now)
+
+    def _log_row_scores(self, frame: np.ndarray,
+                        roi: tuple[int, int, int, int] | None = None) -> None:
+        """列表一行都没认出来时，打出各货币图标的最高分，方便判断是阈值还是画面问题。"""
+        roi = roi or self.ICON_ROI
+        parts = []
+        for name, _ in self.CURRENCIES:
+            m = self.ctx.matcher.match(frame, name, roi=roi, threshold=0.0)
+            parts.append(f"{name}={m.score:.2f}" if m else f"{name}=缺失")
+        logger.info("建筑列表识别诊断：%s（阈值 %.2f，ROI %s）",
+                    "、".join(parts), self.ROW_MATCH_THRESHOLD, roi)
 
     def _locate_storages(self, frame: np.ndarray) -> list[int]:
         """找出列表里储金罐/圣水瓶所在行的货币图标 y（视频坐标）。
@@ -994,12 +1012,17 @@ class Upgrader(Feature):
                    ) -> list[tuple[int, str]]:
         """按 y 从上到下返回列表中各行的货币图标位置与类型。"""
         roi = roi or self.ICON_ROI
-        rows: list[tuple[int, str]] = []
+        hits: list[tuple[int, str]] = []
         for name, kind in self.CURRENCIES:
             for m in self.ctx.matcher.match_all(frame, name, roi=roi,
-                                                threshold=0.85):
-                rows.append((m.center[1], kind))
-        rows.sort()
+                                                threshold=self.ROW_MATCH_THRESHOLD):
+                hits.append((m.center[1], kind))
+        hits.sort()
+        rows: list[tuple[int, str]] = []
+        for y, kind in hits:
+            if rows and abs(y - rows[-1][0]) < self.ROW_MERGE_GAP:
+                continue      # 同一个图标的邻近多次命中，只算一行
+            rows.append((y, kind))
         return rows
 
     def _native_shot(self, frame: np.ndarray) -> tuple[np.ndarray, float, float]:

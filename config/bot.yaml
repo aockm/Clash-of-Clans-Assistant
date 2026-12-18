@@ -67,7 +67,7 @@ war_start:                     # 开部落战：上一场结束后自动用有�
   enabled: true                 # 每轮开始时检查一次，能开战就切到下面的账号开战
   accounts:                     # 有开战权限（首领/副首领）的账号名，可多个，按顺序尝试
     - NingYaoSword
-    - MURPHY11111
+    - Murphy11111
   interval_minutes: 60          # 两次检查开战的最小间隔（分钟）
 
 battle_end:
@@ -110,7 +110,7 @@ accounts:
     - DuskAceOfHearts
     - DuskAceDiamond
     - DuskAceOfClubs
-  attacks_per_account: 1      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
+  attacks_per_account: 3      # 每个账号打几场后切换（0 表示沿用 safety 的随机区间）
   reward_taps: 5              # 切号加载页出现宝箱奖励时连续点击次数
   th_cache_hours: 168         # 大本营等级缓存有效期（7 天），过期后重新识别
   loot_full_ratio: 0.95       # 资源条填充≥该比例视为资源已满

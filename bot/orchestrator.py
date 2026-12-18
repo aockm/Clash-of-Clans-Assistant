@@ -427,7 +427,9 @@ class Orchestrator:
         frame = self._grab_frame()
         if frame is None:
             return
-        if not self.ctx.matcher.match(frame, self.WAR_ENDED_BADGE, threshold=0.85):
+        # 阈值 0.78：切到别的账号后进村子，这枚按钮的底图/高亮会变，
+        # 实测同一个“已结束”只有 0.84~0.85，卡 0.85 会时灵时不灵
+        if not self.ctx.matcher.match(frame, self.WAR_ENDED_BADGE, threshold=0.78):
             # 没有“已结束”：这一轮不用折腾（也不记时间）
             return
         self._war_check_at = now
@@ -478,8 +480,12 @@ class Orchestrator:
                 continue
             # 一直没找到能点的按钮（战争还在打、或者这个号没权限）：早点收工别耗着
             if now - idle_since > self.WAR_START_IDLE:
-                logger.info("开部落战：%.0f 秒内没找到可点的开战按钮，这个号跳过",
-                            self.WAR_START_IDLE)
+                logger.info("开部落战：%.0f 秒内没找到可点的开战按钮，这个号跳过"
+                            "（已结束=%.2f 发起战争=%.2f 报名框=%.2f）",
+                            self.WAR_START_IDLE,
+                            self._tpl_score(frame, self.WAR_ENDED_BADGE),
+                            self._tpl_score(frame, self.WAR_START_BTN),
+                            self._tpl_score(frame, self.WAR_START_CONFIRM_BTN))
                 return False
             m = self.ctx.matcher
 
@@ -588,7 +594,7 @@ class Orchestrator:
                 continue
 
             # 战争结算页：点右下角“发起战争！”
-            btn = m.match(frame, self.WAR_START_BTN, threshold=0.85)
+            btn = m.match(frame, self.WAR_START_BTN, threshold=0.80)
             if btn:
                 logger.info("开部落战：战争结算页点“发起战争！”")
                 self.ctx.actions.tap(*btn.center)
@@ -596,7 +602,7 @@ class Orchestrator:
                 continue
 
             # 主村庄：点“已结束”战争按钮进战争页
-            badge = m.match(frame, self.WAR_ENDED_BADGE, threshold=0.85)
+            badge = m.match(frame, self.WAR_ENDED_BADGE, threshold=0.78)
             if badge:
                 logger.info("开部落战：点击主村庄“已结束”战争按钮")
                 self.ctx.actions.tap(*badge.center)
@@ -607,6 +613,11 @@ class Orchestrator:
         logger.warning("开部落战：账号 %s 在 %.0f 秒内没能发起战争", name,
                        self.WAR_START_WAIT)
         return False
+
+    def _tpl_score(self, frame, name: str) -> float:
+        """某个模板在当前画面的最高匹配分（诊断日志用）。"""
+        m = self.ctx.matcher.match(frame, name, threshold=0.0)
+        return m.score if m else 0.0
 
     def _wait_roster_closed(self, timeout: float = 15.0) -> bool:
         """等“选择参战人员”面板消失，确认战争真的开起来了。"""
